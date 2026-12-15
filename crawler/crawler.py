@@ -50,12 +50,25 @@ def plan(path=DEFAULT_SEEDS):
     return fields
 
 
+def fresh_plan(today=None):
+    """Independent age bands so older, popular projects can't fill every page."""
+    today = today or datetime.now(timezone.utc).date()
+    bands = ((0, 2, 8), (3, 7, 15), (8, 30, 25), (31, 90, 75))
+    return {
+        f"Recent ({youngest}–{oldest} days)": [
+            f"created:{today-timedelta(days=oldest)}..{today-timedelta(days=youngest)} "
+            f"stars:>={stars} is:public archived:false fork:false"
+        ]
+        for youngest, oldest, stars in bands
+    }
+
+
 def normalize_repo_name(name):
     name = re.sub(r"^(https?://github\.com/|git@github\.com:)", "", name.strip().casefold())
     return name.strip("/").removesuffix(".git")
 
 
-def cheap_metadata_filter(repo: dict) -> tuple[bool, str]:
+def cheap_metadata_filter(repo: dict, *, allow_recent=False) -> tuple[bool, str]:
     """Reject low-quality candidates before fetching their README."""
     stars = repo.get("stargazers_count", 0)
     forks = repo.get("forks_count", 0)
@@ -72,7 +85,7 @@ def cheap_metadata_filter(repo: dict) -> tuple[bool, str]:
 
     if repo.get("fork") or repo.get("private"):
         return False, "fork or private"
-    if repo.get("created_at"):
+    if not allow_recent and repo.get("created_at"):
         try:
             created = datetime.fromisoformat(repo["created_at"].replace("Z", "+00:00"))
             if (datetime.now(timezone.utc) - created).days < 30:
@@ -193,10 +206,11 @@ def compact(repo, field):
 
 
 class Discovery:
-    def __init__(self, directory, budget=48, gate=True):
+    def __init__(self, directory, budget=48, gate=True, *, fresh=False):
         self.output = directory / "repos.jsonl"
         self.rejected = directory / "rejections.jsonl"
-        self.file = directory / "discovery.sqlite3"
+        self.file = directory / ("fresh.sqlite3" if fresh else "discovery.sqlite3")
+        self.fresh = fresh
         self.active = None
         # Keep each query page separate, so a turn never rewrites all the
         # other fields' queued metadata. The empty key holds scheduler state.
@@ -205,7 +219,7 @@ class Discovery:
             self.queries = {seed: json.loads(data) for seed, data in db.execute("SELECT seed, payload FROM progress")}
             self.state = self.queries.pop("", {})
             old = directory / "discovery.json"
-            if not self.state and old.is_file():
+            if not fresh and not self.state and old.is_file():
                 self.state = json.loads(old.read_text(encoding="utf-8"))
                 self.queries = self.state.pop("queries", {})
                 with db:
@@ -213,6 +227,13 @@ class Discovery:
                                    [(seed, json.dumps(entry)) for seed, entry in self.queries.items()]
                                    + [("", json.dumps(self.state))])
         self.fields = self.state.setdefault("fields", {})
+        if fresh:
+            # Rescan the top results on every run. Recently rising repos
+            # can move between pages between consecutive GitHub searches.
+            self.fields.clear()
+            self.queries.clear()
+            with closing(sqlite3.connect(self.file)) as db, db:
+                db.execute("DELETE FROM progress WHERE seed != ''")
         self.client = GitHub(self.state, budget)
         self.gate = gate
         self.ids, self.names = set(), set()
@@ -223,13 +244,13 @@ class Discovery:
                 self.coverage[classify(repo)] += 1
         for item in rows(self.rejected):
             # Old duplicate logs do not prove a README was fetched.
-            if item.get("reason") == "duplicate" or not item.get("repo"):
+            if item.get("reason") in ("duplicate", "too_fresh") or not item.get("repo"):
                 continue
             try:
                 age = time.time() - datetime.fromisoformat(item["timestamp"]).timestamp()
             except (KeyError, ValueError, TypeError):
                 continue
-            if age < 30 * DAY and gate:
+            if age < (6 * 3600 if fresh else 30 * DAY) and gate:
                 self.remember({"id": item.get("id"), "full_name": item["repo"]})
 
     def known(self, repo):
@@ -289,9 +310,10 @@ class Discovery:
                 entry["skipped"] = entry.get("skipped", 0) + 1
                 continue
             if self.gate:  # use the search response before spending a README request
-                ok, reason = cheap_metadata_filter(item)
+                ok, reason = cheap_metadata_filter(item, allow_recent=self.fresh)
                 if not ok:
-                    self.reject(item, seed, reason)
+                    if reason != "too_fresh":
+                        self.reject(item, seed, reason)
                     continue
             owner = item["full_name"].split("/")[0].casefold()
             if owner not in owners:
@@ -382,6 +404,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--seed")
+    group.add_argument("--fresh", action="store_true", help="Scan recent GitHub projects by age and stars")
     group.add_argument("--seeds-file", type=Path, default=DEFAULT_SEEDS)
     parser.add_argument("--gate", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--loop", action="store_true", help="Allow multiple rotations within this budget")
@@ -391,25 +414,30 @@ def main():
     parser.add_argument("--per-field", type=int, default=3, help="README attempts per turn")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
-    schedule = {args.seed: [args.seed]} if args.seed else plan(args.seeds_file)
-    if args.max_requests < 1 or args.per_field < 1 or not schedule:
+    def schedule():
+        if args.fresh:
+            return fresh_plan()
+        return {args.seed: [args.seed]} if args.seed else plan(args.seeds_file)
+
+    if args.max_requests < 1 or args.per_field < 1 or not schedule():
         parser.error("Provide seeds and positive limits")
     if args.dry_run:
-        print(f"{len(schedule)} fields, {sum(map(len, schedule.values()))} queries, "
+        seeds = schedule()
+        print(f"{len(seeds)} fields, {sum(map(len, seeds.values()))} queries, "
               f"at most {args.max_requests} requests, {args.per_field} READMEs per turn")
-        for field, seeds in schedule.items():
-            print(field, "->", seeds[0])
+        for field, queries in seeds.items():
+            print(field, "->", queries[0])
         return
     with single_writer(DATA_DIR):
         while True:
-            crawl = Discovery(DATA_DIR, args.max_requests, args.gate)
+            crawl = Discovery(DATA_DIR, args.max_requests, args.gate, fresh=args.fresh)
             if args.skip_hosted:
                 for repo in rows(DATA_DIR.parent / "hosted-catalog.jsonl"):
                     if not crawl.known(repo):
                         crawl.remember(repo)
                         crawl.coverage[classify(repo)] += 1
             try:
-                crawl.run(schedule, args.per_field, args.loop or args.continuous,
+                crawl.run(schedule(), args.per_field, not args.fresh and (args.loop or args.continuous),
                           defer_failures=args.continuous or args.skip_hosted)
             except Pause as e:
                 if not args.continuous and not (args.skip_hosted and crawl.saved.total()):

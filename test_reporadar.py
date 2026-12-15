@@ -1,5 +1,6 @@
 """Offline regression tests. No GitHub, Groq or model downloads."""
 from collections import Counter
+from datetime import date, datetime, timezone
 import json
 from pathlib import Path
 import tempfile
@@ -10,7 +11,7 @@ from urllib.error import HTTPError
 from urllib.request import urlopen
 
 import server
-from crawler.crawler import Discovery, GitHub, Pause, append, plan, rows, single_writer
+from crawler.crawler import Discovery, GitHub, Pause, append, fresh_plan, plan, rows, single_writer
 from crawler.fields import FIELDS, classify
 from crawler.purpose import task_for
 from export_hosted_catalog import export
@@ -74,6 +75,23 @@ class DiscoveryTests(unittest.TestCase):
         crawler = self.run_crawl([page], {"music": ["music"]})
         self.assertEqual(crawler.client.calls, {"search": 1})
         self.assertEqual(len(list(rows(crawler.rejected))), 3)
+
+    def test_fresh_scan_rechecks_top_results_and_admits_new_projects(self):
+        schedule = fresh_plan(date(2026, 1, 1))
+        self.assertEqual(len(schedule), 4)
+        field, query = next(iter(schedule.items()))
+        self.assertIn("created:2025-12-30..2026-01-01 stars:>=8", query[0])
+        new = project(1, created_at=datetime.now(timezone.utc).isoformat())
+        self.run_crawl([[new]], {field: query})
+        self.assertFalse(list(rows(self.path / "repos.jsonl")))
+
+        for index in (1, 2):
+            scan = Discovery(self.path, fresh=True)
+            scan.client = FakeGitHub([[new, project(index)]])
+            scan.run({field: query})
+            self.assertIn("page=1", scan.client.paths[0])
+            self.assertEqual(scan.saved.total(), 1)
+        self.assertEqual([r["id"] for r in rows(scan.output)], [1, 2])
 
     def test_real_field_cap_and_round_robin_resume(self):
         seeds = {"Music & audio": ["music"], "Games": ["game"], "Design": ["design"]}

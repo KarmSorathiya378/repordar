@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths: [.github/workflows/catalog.yml]
   schedule:
+    - cron: '11 * * * *'
     - cron: '23 */6 * * *'
   workflow_dispatch:
 concurrency:
@@ -15,6 +16,8 @@ jobs:
   refresh:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      DISCOVERY_MODE: ${{ github.event.schedule == '23 */6 * * *' && 'broad' || 'fresh' }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -24,14 +27,20 @@ jobs:
         with:
           path: |
             crawler/data/discovery.sqlite3
+            crawler/data/fresh.sqlite3
             crawler/data/rejections.jsonl
-          key: discovery-v1-${{ github.ref_name }}-${{ github.run_id }}
+          key: discovery-v1-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             discovery-v1-${{ github.ref_name }}-
       - name: Discover public projects
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python crawler/crawler.py --skip-hosted --loop --max-requests 200 --per-field 4
+        run: |
+          if [ "$DISCOVERY_MODE" = broad ]; then
+            python crawler/crawler.py --skip-hosted --loop --max-requests 200 --per-field 4
+          else
+            python crawler/crawler.py --fresh --skip-hosted --max-requests 56 --per-field 12
+          fi
       - name: Verify and publish metadata
         run: |
           python export_hosted_catalog.py
