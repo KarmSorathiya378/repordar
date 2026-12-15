@@ -15,12 +15,22 @@ def check(browser, url, width):
     page.goto(url, wait_until="domcontentloaded")
     expect(page.locator("article.repo")).to_have_count(12)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.evaluate("""async () => {
+        const visible = [...document.images].filter(el => el.getBoundingClientRect().top < innerHeight)
+        await Promise.race([Promise.allSettled(visible.map(img => img.decode())),
+                            new Promise(resolve => setTimeout(resolve, 3500))])
+    }""")
     page.screenshot(path=f"screenshots/home-{width}.png")
     print("Viewport", width, "layout", page.evaluate("""() => Object.fromEntries(
         ['.hero', '.explorer', 'h1', '.searchbox', '.topics', '.repo', '.repo-foot'].map(sel => {
             const { x, y, width, height } = document.querySelector(sel).getBoundingClientRect()
             return [sel, [x, y, width, height].map(Math.round)]
         }))"""))
+    page.get_by_role("button", name="More", exact=True).click()
+    page.get_by_role("dialog").get_by_text("Accessibility", exact=False).click()
+    expect(page.locator("article.repo")).to_have_count(2)
+    page.get_by_role("button", name="All topics").click()
+    expect(page.locator("article.repo")).to_have_count(12)
     page.get_by_role("button", name="Filters", exact=True).click()
     page.get_by_role("combobox", name="Language", exact=True).select_option("Python")
     page.get_by_role("button", name="Apply filters").click()
@@ -43,6 +53,14 @@ def check(browser, url, width):
     assert "godotengine/godot" in download.value.path().read_text()
     page.keyboard.press("Control+k")
     expect(page.get_by_role("dialog")).to_contain_text("Quick search")
+    page.keyboard.press("Escape")
+    page.get_by_role("navigation").get_by_text("Discover").click()
+    page.get_by_role("button", name="Next", exact=True).click()
+    expect(page).to_have_url(url + "?page=2")
+    page.go_back()
+    expect(page).to_have_url(url)
+    page.get_by_role("button", name="Use light theme").click()
+    expect(page.get_by_role("button", name="Use dark theme")).to_be_visible()
     assert not errors, errors
     page.close()
 

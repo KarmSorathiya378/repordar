@@ -30,7 +30,9 @@ export function RepoCard({ repo, saved, toggle, inspect, topic, rank }: {
         {rank && <span className="rank">#{rank}</span>}
         <button className="identity" onClick={inspect} aria-label={'Inspect ' + repo.full_name}>
           <span className="avatar">
-            {missing ? owner[0].toUpperCase() : <img loading="lazy" alt="" referrerPolicy="no-referrer"
+            {owner[0].toUpperCase()}
+            {!missing && <img loading="lazy" alt="" referrerPolicy="no-referrer"
+              onLoad={e => e.currentTarget.classList.add('loaded')}
               src={'https://avatars.githubusercontent.com/' + encodeURIComponent(owner) + '?s=96'}
               onError={() => setMissing(true)} />}
           </span>

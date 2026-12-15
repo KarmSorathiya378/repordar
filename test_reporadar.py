@@ -157,6 +157,8 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(search("pdf", updated_after="2024-01-01")["total"], 1)
         self.assertEqual(search("unfindable")["total"], 0)
         self.assertEqual(search("documnts")["total"], 0)
+        misspelt = search("ownerr")
+        self.assertIsNone(misspelt["correction"])
         self.assertIsNone(parse_query("newspaper", False)["filters"]["updated_after"])
 
     def test_reload_is_idempotent(self):
@@ -181,6 +183,9 @@ class SearchTests(unittest.TestCase):
         self.assertGreaterEqual(get("health")["repos"], 100)
         self.assertEqual(get("search?q=godot")["results"][0]["full_name"].lower(), "godotengine/godot")
         self.assertIn("readme", get("repo?name=" + repos[0]["full_name"]))
+        typo = get("search?q=excalidrw")
+        self.assertEqual(typo["correction"], "excalidraw")
+        self.assertEqual(typo["results"][0]["full_name"], "excalidraw/excalidraw")
         with self.assertRaises(HTTPError) as error:
             get("search?q=test&limit=wrong")
         self.assertEqual(error.exception.code, 400)
