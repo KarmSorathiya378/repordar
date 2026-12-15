@@ -15,7 +15,7 @@ import re
 import sys
 from datetime import date
 
-from groq import Groq
+from functools import lru_cache
 
 # Model selection: fast + strong on free tier
 MODEL = "llama-3.3-70b-versatile"
@@ -40,7 +40,7 @@ Rules:
 - semantic: the core intent in 3-8 words, WITHOUT filters or filler. The thing they want to find.
 - keywords: distinctive terms that MUST appear (names, tech, formats). Skip generic words (a, the, find, best, tool, app).
 - filters.language: only set to a real programming language if explicitly stated (python, rust, go, typescript, c++, java, javascript). Else null.
-- filters.min_stars: integer threshold ONLY if they ask for popularity ("popular", "well-known", "150+ stars", "most starred"). Else 1 (no floor) so long-tail repos surface.
+- filters.min_stars: integer threshold ONLY if they ask for popularity ("popular", "well-known", "150+ stars", "most starred"). Else 0 (no floor) so long-tail repos surface.
 - filters.updated_after: only if they mention recency ("last year", "recent", "updated 2025"). Else null.
 - Never invent facts. Only put info present in the query.
 """ 
@@ -52,48 +52,44 @@ Response:
 _LANG_ALIASES = {
     "python": "python", "py": "python",
     "rust": "rust", "rs": "rust",
-    "javascript": "javascript", "js": "javascript", "node": "javascript",
+    "javascript": "javascript", "js": "javascript", "nodejs": "javascript",
     "typescript": "typescript", "ts": "typescript",
-    "golang": "go", "go": "go", "golang": "go",
+    "golang": "go", "go": "go",
     "java": "java", "c++": "c++", "cpp": "c++", "c": "c",
     "ruby": "ruby", "php": "php", "c#": "c#", "csharp": "c#", ".net": "c#",
     "swift": "swift", "kotlin": "kotlin", "scala": "scala", "shell": "shell", "bash": "bash",
 }
 
-# Cheap local fallback filters that don't need the LLM
-_LOCAL_FILTER = re.compile(
-    r"(?P<lang>\b(python|py|rust|rs|javascript|js|node|typescript|ts|golang|go|"
-    r"java|c\+\+|cpp|ruby|php|swift|kotlin|scala|bash)\b)"
-)
-
-_UPDATE_AFTER = {
-    "month": 30, "last month": 30, "this month": 30,
-    "last year": 365, "this year": 365, "recently": 180, "recent": 180,
-    "new": 365,
-}
-
-_FLOAT_AWARE = re.compile(r"(\d+)\+?\s*stars?|\b(?:popular|well-?known|premium|most\s*starred)\b")
+def parse_query(query: str, use_llm: bool = True) -> dict:
+    """Cache only successful remote parses. Short queries and repository URLs stay local."""
+    if use_llm and os.getenv("GROQ_API_KEY") and "/" not in query and len(query.split()) > 2:
+        try:
+            return _cached(query, date.today())
+        except Exception as exc:
+            print(f"Query parser unavailable ({type(exc).__name__}), using local rules", file=sys.stderr)
+    return _local_parse(query)
 
 
-def _date_weeks_ago(days: int) -> str:
-    from datetime import date, timedelta
-    return (date.today() - timedelta(days=days)).isoformat()
-
-
-def parse_query(query: str) -> dict:
-    """Main entry: turn a plain-English query into a structured dict."""
-    try:
-        return _llm_parse(query)
-    except Exception as e:
-        # LLM down/rate-limited → degrade to local rule parser. Honest fallback.
-        print(f"⚠️ LLM understanding failed ({type(e).__name__}: {e}) — using rules", file=sys.stderr, flush=True)
-        return _local_parse(query)
+@lru_cache(maxsize=256)
+def _cached(query, today):
+    parsed = _llm_parse(query)
+    if not isinstance(parsed["semantic"], str) or not isinstance(parsed["keywords"], list):
+        raise ValueError("Malformed parser response")
+    if not all(isinstance(word, str) for word in parsed["keywords"]):
+        raise ValueError("Malformed keywords")
+    filters = parsed["filters"]
+    if filters["language"] and not isinstance(filters["language"], str):
+        raise ValueError("Malformed language")
+    if filters["updated_after"]:
+        date.fromisoformat(filters["updated_after"])
+    return parsed
 
 
 def _llm_parse(query: str) -> dict:
     if not os.environ.get("GROQ_API_KEY"):
         raise RuntimeError("GROQ_API_KEY not set")
-    client = Groq(api_key=os.environ["GROQ_API_KEY"])
+    from groq import Groq
+    client = Groq(api_key=os.environ["GROQ_API_KEY"], timeout=4, max_retries=0)
     today = date.today()
     system = SYSTEM_PROMPT.replace("{today}", today.isoformat()).replace("{year}", str(today.year)) + "\n" + _EXAMPLE
     resp = client.chat.completions.create(
@@ -116,7 +112,7 @@ def _llm_parse(query: str) -> dict:
         "keywords": data.get("keywords", [query]),
         "filters": {
             "language": data.get("filters", {}).get("language"),
-            "min_stars": int(data.get("filters", {}).get("min_stars", 1) or 1),
+            "min_stars": int(data.get("filters", {}).get("min_stars", 0) or 0),
             "updated_after": data.get("filters", {}).get("updated_after"),
         },
         "source": "llm",
@@ -124,40 +120,38 @@ def _llm_parse(query: str) -> dict:
 
 
 def _local_parse(query: str) -> dict:
-    """Rule-based fallback — detects common filters without any API call."""
-    low = query.lower()
-
-    # Language
-    language = None
-    m = re.search(r"\b(python|rust|javascript|typescript|go\b|golang|java|c\+\+|cpp|ruby|php|swift|kotlin)\b", low)
-    if m:
-        language = _LANG_ALIASES.get(m.group(1)) or m.group(1)
-
-    # Min stars
-    min_stars = 1
-    m2 = re.search(r"(\d+)\+?\s*stars?", low)
-    if m2:
-        min_stars = int(m2.group(1))
-    elif re.search(r"popular|well-?known|most\s*starred|highly\s*rated", low):
-        min_stars = 500
-
-    # Recency
-    updated_after = None
-    for phrase, days in _UPDATE_AFTER.items():
-        if phrase in low:
-            updated_after = _date_weeks_ago(days)
-            break
-
-    # semantic = strip filler words
-    semantic = re.sub(
-        r"\b(find|the|a|an|me|for|is|that|please|and|with|please|best|which|who|when)\b",
-        " ", low).strip()
-    return {
-        "semantic": semantic or query,
-        "keywords": [w for w in semantic.split() if len(w) > 2][:6],
-        "filters": {"language": language, "min_stars": min_stars, "updated_after": updated_after},
-        "source": "rules",
-    }
+    from datetime import timedelta
+    low = query.casefold().strip()
+    language, stars, after = None, 0, None
+    low = re.sub(r"^https?://github\.com/", "", low).strip("/").removesuffix(".git")
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", low):
+        aliases = "|".join(re.escape(name) for name in sorted(_LANG_ALIASES, key=len, reverse=True))
+        lang = re.search(r"(?<![\w./-])(?:language:)?(" + aliases + r")(?![\w./+#-])", low)
+        if lang:
+            language = _LANG_ALIASES[lang[1]]
+            low = low[:lang.start()] + " " + low[lang.end():]
+        match = re.search(r"\bstars:>=?(\d+)|\b(\d+)\+?\s*stars?\b|\b(popular|most starred|well-known)\b", low)
+        if match:
+            stars = int(match[1] or match[2] or 500)
+            if match[0].startswith("stars:>") and "=" not in match[0]:
+                stars += 1
+            low = low.replace(match[0], " ")
+        recent = re.search(r"\b(?:(?:updated |pushed:>?)(20\d\d(?:-\d\d-\d\d)?)|(this year|last year|last month|recently|recent))\b", low)
+        if recent:
+            term = recent[1] or recent[2]
+            if term == "this year":
+                after = f"{date.today().year}-01-01"
+            elif term.isdigit() or term.startswith("20"):
+                after = term if "-" in term else term + "-01-01"
+            else:
+                days = {"last month": 30, "last year": 365}.get(term, 180)
+                after = (date.today() - timedelta(days=days)).isoformat()
+            low = low.replace(recent[0], " ")
+        low = re.sub(r"\b(find|the|a|an|me|for|is|that|please|and|with|best|in|made|built|using|written|want|need|to|repository|repositories|repo|repos|i)\b", " ", low)
+    semantic = " ".join(low.split())
+    return {"semantic": semantic, "keywords": semantic.split(),
+            "filters": {"language": language, "min_stars": stars, "updated_after": after},
+            "source": "rules"}
 
 
 def main():

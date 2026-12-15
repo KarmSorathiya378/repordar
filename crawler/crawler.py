@@ -1,332 +1,58 @@
-"""
-RepoRadar Production Discovery & Crawling Engine (Refactored Pipeline).
-
-Key Capabilities:
-- Fast O(1) Identity & Canonical Deduplication (ID + normalized owner/repo name)
-- Decoupled Candidate Processing Queue & Parallel README Gate Workers
-- Structured Rejection Logging (crawler/data/rejections.jsonl)
-- Token-Rotated Rate-Limit Aware API Client
-- Yield & Exhaustion Tracking per Seed/Strategy
-- Real-time Observability & Telemetry Metrics (high_quality_repos_per_hour)
-
-Usage:
-    python crawler/crawler.py --seeds-file crawler/seeds_universal.txt --gate --loop
-"""
-
+"""Budgeted GitHub discovery. One writer, resumable pages, fair turns by field."""
 import argparse
-import base64
-import http.client
-import itertools
+from collections import Counter
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta, timezone
 import json
 import os
-import queue
+from pathlib import Path
 import re
-import sys
-import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
-from pathlib import Path
 
-# UTF-8 Encoding Enforcement
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-if hasattr(sys.stderr, "reconfigure"):
-    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+if __package__:
+    from .fields import DEFAULT_SEEDS, FIELDS, classify
+else:
+    from fields import DEFAULT_SEEDS, FIELDS, classify
 
-# --- Configuration & Parameters ---
-TARGET_NEW_CANDIDATES = 50
-MAX_QUERY_VARIANTS = 4
-SEARCH_STRATEGIES = [
-    ("stars", "desc"),
-    ("updated", "desc"),
-    ("created", "desc"),
-]
-MAX_PAGES_PER_QUERY = 10
-LOW_YIELD_THRESHOLD = 0.05
-EXHAUSTION_THRESHOLD = 3
-MIN_CREATED_DAYS = 30
-MAX_WORKERS = 40  # Parallel README fetch threads
+DATA_DIR = Path(__file__).with_name("data")
+OPEN = "Open discovery"
+PAGE_SIZE = 100
+DAY = 86400
 
 
-DATA_DIR = Path(__file__).parent / "data"
-DATA_DIR.mkdir(exist_ok=True)
-OUT_FILE = DATA_DIR / "repos.jsonl"
-REJECT_FILE = DATA_DIR / "rejections.jsonl"
-STATS_FILE = DATA_DIR / "query_stats.json"
-
-# --- Multi-Token Pool Setup ---
-TOKENS = []
-t1 = os.environ.get("GITHUB_TOKEN", "")
-if t1:
-    TOKENS.append(t1)
-
-env_file = Path(__file__).resolve().parent.parent / ".env"
-if env_file.exists():
-    for line in env_file.open(encoding="utf-8", errors="ignore"):
-        if line.startswith("GITHUB_TOKEN"):
-            val = line.split("=", 1)[1].strip().strip('"').strip("'")
-            if val and val not in TOKENS:
-                TOKENS.append(val)
-
-if not TOKENS:
-    print("⚠️  No GITHUB_TOKEN in env or .env")
-
-token_cycle = itertools.cycle(TOKENS) if TOKENS else None
-token_lock = threading.Lock()
+def plan(path=DEFAULT_SEEDS):
+    """Support plain seed files as well as grouped topic lists."""
+    fields = {}
+    seen = set()
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = " ".join(line.split())
+        if not line or line.startswith("#"):
+            continue
+        if "|" in line:
+            name, topics = line.split("|", 1)
+            queries = ["topic:" + item for item in topics.split()]
+        else:
+            name, queries = line, [line]
+        for query in queries:
+            if query.casefold() not in seen:
+                fields.setdefault(name.strip(), []).append(query)
+                seen.add(query.casefold())
+    if path.resolve() == DEFAULT_SEEDS.resolve():
+        # Include small projects without a topic or programming language.
+        fields = {OPEN: ["stars:20..250", "stars:251..2000", "stars:>2000", "stars:2..19"], **fields}
+    return fields
 
 
-def get_headers(is_raw: bool = False) -> dict:
-    """Get HTTP headers with rotating token authorization."""
-    accept = "application/vnd.github.raw+json" if is_raw else "application/vnd.github+json"
-    headers = {
-        "User-Agent": "repordar-crawler/0.2",
-        "Accept": accept,
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    if token_cycle:
-        with token_lock:
-            t = next(token_cycle)
-        headers["Authorization"] = f"Bearer {t}"
-    return headers
+def normalize_repo_name(name):
+    name = re.sub(r"^(https?://github\.com/|git@github\.com:)", "", name.strip().casefold())
+    return name.strip("/").removesuffix(".git")
 
 
-def api_get(url: str, is_raw: bool = False, retries: int = 3) -> tuple[str | dict | None, dict]:
-    """GET a GitHub API URL with auto-rotating token pool and exponential backoff."""
-    for attempt in range(retries):
-        headers = get_headers(is_raw)
-        req = urllib.request.Request(url, headers=headers)
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                if is_raw:
-                    content = resp.read().decode("utf-8", errors="replace")
-                    return content, dict(resp.headers)
-                return json.load(resp), dict(resp.headers)
-        except urllib.error.HTTPError as e:
-            remaining = e.headers.get("X-RateLimit-Remaining", "?")
-            if e.code == 403 and remaining == "0":
-                print("  🔄 Token rate limit hit — rotating token in pool", flush=True)
-                time.sleep(1.0)
-                return api_get(url, is_raw=is_raw)
-            if e.code in (404, 422):
-                return "" if is_raw else None, {}
-            time.sleep(0.5 * (attempt + 1))
-        except Exception:
-            time.sleep(0.5 * (attempt + 1))
-    return "" if is_raw else None, {}
-
-
-def get_readme_raw(full_name: str) -> str:
-    """Fetch raw text README directly in 1 request."""
-    url = f"https://api.github.com/repos/{full_name}/readme"
-    text, _ = api_get(url, is_raw=True)
-    if isinstance(text, str):
-        return text[:12000]
-    return ""
-
-
-def normalize_repo_name(name_or_url: str) -> str:
-    """Canonicalize repo identity string (e.g. 'https://github.com/user/repo.git/' -> 'user/repo')."""
-    clean = str(name_or_url).strip().lower()
-    clean = re.sub(r"^(https?://github\.com/|git@github\.com:)", "", clean)
-    clean = re.sub(r"\.git$", "", clean)
-    clean = clean.strip("/")
-    return clean
-
-
-# --- Requirement 1 & 2: Fast Canonical Identity Deduplication ---
-class GlobalClaimManager:
-    """Thread-safe global repo claimer (IDs + normalized names)."""
-
-    def __init__(self, out_file: Path, reject_file: Path):
-        self.out_file = out_file
-        self.reject_file = reject_file
-        self.lock = threading.Lock()
-        self.claimed_ids = set()
-        self.claimed_names = set()
-        self._load_historical()
-
-    def _load_historical(self):
-        # 1. Load accepted repos
-        if self.out_file.exists():
-            with self.out_file.open(encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    try:
-                        data = json.loads(line)
-                        if "id" in data:
-                            self.claimed_ids.add(str(data["id"]))
-                        if "full_name" in data:
-                            self.claimed_names.add(normalize_repo_name(data["full_name"]))
-                    except Exception:
-                        continue
-
-        # 2. Load historical rejections to avoid reprocessing
-        if self.reject_file.exists():
-            with self.reject_file.open(encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    try:
-                        data = json.loads(line)
-                        if "id" in data and data["id"]:
-                            self.claimed_ids.add(str(data["id"]))
-                        if "repo" in data and data["repo"]:
-                            self.claimed_names.add(normalize_repo_name(data["repo"]))
-                    except Exception:
-                        continue
-
-        print(f"🔒 Global Claim Manager initialized: {len(self.claimed_ids)} IDs & {len(self.claimed_names)} canonical names loaded.", flush=True)
-
-    def claim_repo(self, repo_id: str | int, full_name: str) -> bool:
-        sid = str(repo_id)
-        cname = normalize_repo_name(full_name)
-        with self.lock:
-            if sid in self.claimed_ids or cname in self.claimed_names:
-                return False
-            self.claimed_ids.add(sid)
-            self.claimed_names.add(cname)
-            return True
-
-
-# --- Requirement 12: Structured Rejection Logger ---
-class RejectionLogger:
-    """Thread-safe rejection logger to preserve structured audit trails."""
-
-    def __init__(self, reject_file: Path):
-        self.reject_file = reject_file
-        self.lock = threading.Lock()
-
-    def log_rejection(self, repo_id: str | int, full_name: str, seed: str, reason: str, stage: str, metadata: dict = None):
-        entry = {
-            "id": str(repo_id),
-            "repo": full_name,
-            "seed": seed,
-            "reason": reason,
-            "stage": stage,
-            "stars": (metadata or {}).get("stargazers_count", 0),
-            "language": (metadata or {}).get("language", ""),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        }
-        with self.lock:
-            with open(self.reject_file, "a", encoding="utf-8") as f:
-                f.write(json.dumps(entry) + "\n")
-
-
-# --- Deterministic Query Expander ---
-class QueryExpander:
-    """Generates deterministic multi-term query variants."""
-
-    FILLER_WORDS = {"starter", "template", "boilerplate", "fast", "local", "minimal", "example", "setup", "quickstart"}
-
-    @classmethod
-    def expand(cls, seed: str) -> list[str]:
-        variants = [seed]
-
-        # 1. Base clean query
-        clean = re.sub(r'\b\d+(\.\d+)*\b', '', seed)
-        clean = re.sub(r'\s+', ' ', clean).strip()
-
-        # 2. Add language / topic qualifier if applicable
-        words = clean.split()
-        if len(words) >= 2:
-            base_kw = " ".join(words[:2])
-            variants.append(base_kw)
-            variants.append(f"{base_kw} stars:>10")
-            variants.append(f"{base_kw} stars:50..5000")
-            variants.append(f"{base_kw} pushed:>2024-01-01")
-
-        if len(words) >= 3:
-            variants.append(f"{words[0]} {words[1]} {words[2]}")
-
-        return list(dict.fromkeys(variants))[:MAX_QUERY_VARIANTS]
-
-
-
-# --- Productivity & Stats Tracker ---
-class QueryStatsTracker:
-    """Tracks productivity, yield ratios, and exhaustion states per seed/query."""
-
-    def __init__(self, stats_file: Path):
-        self.stats_file = stats_file
-        self.lock = threading.Lock()
-        self.stats = self._load()
-
-    def _load(self) -> dict:
-        if self.stats_file.exists():
-            try:
-                with open(self.stats_file, encoding="utf-8") as f:
-                    return json.load(f)
-            except Exception:
-                pass
-        return {}
-
-    def save(self):
-        with self.lock:
-            with open(self.stats_file, "w", encoding="utf-8") as f:
-                json.dump(self.stats, f, indent=2)
-
-    def record_run(self, query: str, strategy_name: str, fetched: int, already_seen: int,
-                   new_candidates: int, cheap_rejection: int, gate_rejection: int, saved: int):
-        with self.lock:
-            key = f"{query}::{strategy_name}"
-            entry = self.stats.get(key, {
-                "query": query,
-                "strategy": strategy_name,
-                "total_fetched": 0,
-                "already_seen": 0,
-                "new_candidates": 0,
-                "cheap_rejections": 0,
-                "gate_rejections": 0,
-                "saved": 0,
-                "consecutive_zero_new": 0,
-                "status": "ACTIVE",
-            })
-
-            entry["total_fetched"] += fetched
-            entry["already_seen"] += already_seen
-            entry["new_candidates"] += new_candidates
-            entry["cheap_rejections"] += cheap_rejection
-            entry["gate_rejections"] += gate_rejection
-            entry["saved"] += saved
-
-            if new_candidates == 0:
-                entry["consecutive_zero_new"] += 1
-            else:
-                entry["consecutive_zero_new"] = 0
-
-            if entry["consecutive_zero_new"] >= EXHAUSTION_THRESHOLD:
-                entry["status"] = "EXHAUSTED"
-            elif fetched > 0 and (entry["new_candidates"] / entry["total_fetched"]) < LOW_YIELD_THRESHOLD:
-                entry["status"] = "LOW_YIELD"
-            else:
-                entry["status"] = "ACTIVE"
-
-            entry["last_updated"] = datetime.now(timezone.utc).isoformat()
-            self.stats[key] = entry
-        self.save()
-
-    def is_exhausted(self, query: str, strategy_name: str) -> bool:
-        with self.lock:
-            key = f"{query}::{strategy_name}"
-            return self.stats.get(key, {}).get("status") == "EXHAUSTED"
-
-    def get_score(self, query: str, strategy_name: str) -> float:
-        with self.lock:
-            key = f"{query}::{strategy_name}"
-            data = self.stats.get(key)
-            if not data or data.get("total_fetched", 0) == 0:
-                return 1.0  # High priority for unvisited queries
-            if data.get("status") == "EXHAUSTED":
-                return 0.01
-            new_rate = data["new_candidates"] / data["total_fetched"]
-            acceptance_rate = (data["saved"] / data["new_candidates"]) if data["new_candidates"] > 0 else 0.0
-            return (new_rate * 0.5) + (acceptance_rate * 0.5)
-
-
-# --- Quality Gate Implementation ---
 def cheap_metadata_filter(repo: dict) -> tuple[bool, str]:
-    """Requirement 9: Fast pre-fetch check using search metadata ONLY. Zero API cost."""
+    """Reject low-quality candidates before fetching their README."""
     stars = repo.get("stargazers_count", 0)
     forks = repo.get("forks_count", 0)
 
@@ -335,11 +61,20 @@ def cheap_metadata_filter(repo: dict) -> tuple[bool, str]:
     if repo.get("disabled", False):
         return False, "disabled"
 
-    has_license = bool((repo.get("license") or {}).get("spdx_id"))
+    has_license = (repo.get("license") or {}).get("spdx_id") not in (None, "", "NOASSERTION")
     is_popular = (stars >= 50) or (forks >= 10)
     if not has_license and not is_popular:
         return False, "no real license"
 
+    if repo.get("fork") or repo.get("private"):
+        return False, "fork or private"
+    if repo.get("created_at"):
+        try:
+            created = datetime.fromisoformat(repo["created_at"].replace("Z", "+00:00"))
+            if (datetime.now(timezone.utc) - created).days < 30:
+                return False, "too_fresh"
+        except (ValueError, TypeError):
+            pass
     pushed_at = repo.get("pushed_at") or ""
     if pushed_at:
         try:
@@ -356,237 +91,290 @@ def gate_meta(repo: dict) -> tuple[bool, str]:
     return cheap_metadata_filter(repo)
 
 
-
-def process_single_repo(repo: dict, seed: str, gate: bool, rej_logger: RejectionLogger) -> tuple[dict | None, str]:
-    """Worker task for validating candidate repo & fetching README."""
-    full_name = repo["full_name"]
-    repo_id = repo["id"]
-
-    # Age check
-    created = repo.get("created_at", "")
-    try:
-        created_dt = datetime.fromisoformat(created.replace("Z", "+00:00"))
-        if (datetime.now(timezone.utc) - created_dt).days < MIN_CREATED_DAYS:
-            rej_logger.log_rejection(repo_id, full_name, seed, "too_fresh", "age_filter", repo)
-            return None, "too_fresh"
-    except (ValueError, TypeError):
-        pass
-
-    # Cheap metadata gate check
-    if gate:
-        ok, reason = cheap_metadata_filter(repo)
-        if not ok:
-            rej_logger.log_rejection(repo_id, full_name, seed, reason, "cheap_prefilter", repo)
-            return None, reason
-
-    # README text fetch
-    readme = get_readme_raw(full_name)
-    if gate and len(readme.strip()) < 200:
-        rej_logger.log_rejection(repo_id, full_name, seed, "readme_too_short", "quality_gate", repo)
-        return None, "README too short"
-
-    return {
-        "id": repo["id"],
-        "full_name": full_name,
-        "description": repo.get("description") or "",
-        "stars": repo.get("stargazers_count", 0),
-        "forks": repo.get("forks_count", 0),
-        "language": repo.get("language") or "",
-        "topics": repo.get("topics", []),
-        "license": (repo.get("license") or {}).get("spdx_id", ""),
-        "pushed_at": repo.get("pushed_at", ""),
-        "readme": readme,
-    }, "ok"
+def credentials():
+    token = os.getenv("GITHUB_TOKEN")
+    path = Path(__file__).resolve().parents[1] / ".env"
+    if not token and path.exists():
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            key, _, value = line.partition("=")
+            if key.strip() == "GITHUB_TOKEN":
+                token = value.strip().strip("'\"")
+    return token
 
 
-# --- Search Strategy Execution Pass ---
-def search_strategy_pass(seed_concept: str, query: str, strategy: tuple[str, str], claim_mgr: GlobalClaimManager,
-                          stats_tracker: QueryStatsTracker, rej_logger: RejectionLogger,
-                          target_new: int = TARGET_NEW_CANDIDATES, gate: bool = True, dry_run: bool = False) -> dict:
-    sort_field, sort_order = strategy
-    strategy_name = f"{sort_field}_{sort_order}"
+class Pause(Exception):
+    """Stop this run and leave the current page or candidate pending."""
 
-    if stats_tracker.is_exhausted(query, strategy_name) and not dry_run:
-        return {"query": query, "strategy": strategy_name, "status": "SKIPPED_EXHAUSTED", "saved": 0}
 
-    new_candidates = []
-    already_seen_count = 0
-    total_fetched = 0
-    cheap_rejections = 0
-    gate_rejections = 0
-    saved_count = 0
+class GitHub:
+    def __init__(self, state, budget):
+        self.state = state
+        self.budget = budget
+        self.calls = Counter()
+        self.token = credentials()
 
-    per_page = 100
-    page = 1
+    def get(self, path, raw=False):
+        if self.calls.total() >= self.budget:
+            raise Pause("Request budget reached")
+        remaining = self.state.get("resume_at", 0) - time.time()
+        if remaining > 0:
+            raise Pause(f"GitHub cooldown, retry in {remaining:.0f}s")
+        if not raw:
+            time.sleep(max(0, self.state.get("next_search", 0) - time.time()))
+            self.state["next_search"] = time.time() + (2.1 if self.token else 6.1)
+        headers = {"Accept": "application/vnd.github.raw+json" if raw else "application/vnd.github+json",
+                   "User-Agent": "RepoRadar/1.0", "X-GitHub-Api-Version": "2022-11-28"}
+        if self.token:
+            headers["Authorization"] = "Bearer " + self.token
+        request = urllib.request.Request("https://api.github.com/" + path, headers=headers)
+        self.calls["readme" if raw else "search"] += 1
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                if response.headers.get("X-RateLimit-Remaining") == "0":
+                    self.state["resume_at"] = int(response.headers.get("X-RateLimit-Reset") or time.time()+60) + 1
+                if raw:
+                    return response.read(48000).decode("utf-8", "replace")[:12000]
+                return json.load(response)
+        except urllib.error.HTTPError as e:
+            if raw and e.code == 404:
+                return ""
+            if e.code in (403, 429):
+                delay = int(e.headers.get("Retry-After") or 60)
+                reset = int(e.headers.get("X-RateLimit-Reset") or 0) if e.headers.get("X-RateLimit-Remaining") == "0" else 0
+                self.state["resume_at"] = max(time.time()+delay, reset) + 1
+            raise Pause(f"GitHub HTTP {e.code}, progress retained") from e
+        except (OSError, ValueError) as e:
+            raise Pause(f"GitHub request failed ({type(e).__name__}), progress retained") from e
 
-    print(f"\n🔎 Search: query=\"{query}\" strategy={strategy_name}", flush=True)
 
-    while len(new_candidates) < target_new and page <= MAX_PAGES_PER_QUERY:
-        q_enc = urllib.parse.quote(query)
-        url = (f"https://api.github.com/search/repositories?q={q_enc}"
-               f"&sort={sort_field}&order={sort_order}&per_page={per_page}&page={page}")
-
-        if dry_run:
-            print(f"  [DRY-RUN] Would GET: {url}", flush=True)
-            break
-
-        data, _ = api_get(url)
-        if not data or not isinstance(data, dict) or "items" not in data or not data["items"]:
-            break
-
-        items = data["items"]
-        total_fetched += len(items)
-
-        page_new = []
-        for r in items:
-            if claim_mgr.claim_repo(r["id"], r["full_name"]):
-                ok, reason = cheap_metadata_filter(r) if gate else (True, "ok")
-                if ok:
-                    page_new.append(r)
-                else:
-                    cheap_rejections += 1
-                    rej_logger.log_rejection(r["id"], r["full_name"], seed_concept, reason, "cheap_prefilter", r)
+@contextmanager
+def single_writer(directory):
+    """The OS releases this lock on exit, including after a crash."""
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "writer.lock").open("a+b") as f:
+        f.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
             else:
-                already_seen_count += 1
-                rej_logger.log_rejection(r["id"], r["full_name"], seed_concept, "duplicate", "deduplication", r)
-
-        new_candidates.extend(page_new)
-        print(f"  📦 Page {page}: {len(items)} items | ♻️ {already_seen_count} known | 🆕 {len(new_candidates)}/{target_new} new candidates", flush=True)
-
-        time.sleep(0.1)
-        page += 1
+                import fcntl
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise SystemExit("Another crawler is already using this data directory.") from exc
+        yield
 
 
-    if dry_run:
-        return {"query": query, "strategy": strategy_name, "status": "DRY_RUN", "saved": 0}
-
-    # Parallel Candidate README & Gate Worker Pool
-    if new_candidates:
-        with open(OUT_FILE, "a", encoding="utf-8") as out:
-            with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-                future_map = {executor.submit(process_single_repo, r, seed_concept, gate, rej_logger): r for r in new_candidates}
-                for future in as_completed(future_map):
-                    result, reason = future.result()
-                    if result:
-                        out.write(json.dumps(result) + "\n")
-                        out.flush()
-                        saved_count += 1
-                        print(f"  💾 {result['full_name']} ({result['stars']}★) — README {len(result['readme'])} chars", flush=True)
-                    else:
-                        gate_rejections += 1
-
-    stats_tracker.record_run(
-        query=query,
-        strategy_name=strategy_name,
-        fetched=total_fetched,
-        already_seen=already_seen_count,
-        new_candidates=len(new_candidates),
-        cheap_rejection=cheap_rejections,
-        gate_rejection=gate_rejections,
-        saved=saved_count
-    )
-
-    new_rate = (len(new_candidates) / total_fetched * 100) if total_fetched > 0 else 0.0
-    acc_rate = (saved_count / len(new_candidates) * 100) if len(new_candidates) > 0 else 0.0
-    print(f"📊 Strategy Summary: {saved_count} saved | 🆕 Rate: {new_rate:.1f}% | ✅ Accept Rate: {acc_rate:.1f}%", flush=True)
-
-    return {
-        "query": query,
-        "strategy": strategy_name,
-        "fetched": total_fetched,
-        "already_seen": already_seen_count,
-        "new": len(new_candidates),
-        "cheap_rejections": cheap_rejections,
-        "gate_rejections": gate_rejections,
-        "saved": saved_count
-    }
+def rows(path):
+    if path.exists():
+        with path.open(encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    yield json.loads(line)
+                except ValueError:
+                    continue
 
 
-def crawl_seed(seed: str, claim_mgr: GlobalClaimManager, stats_tracker: QueryStatsTracker,
-               rej_logger: RejectionLogger, gate: bool = True, dry_run: bool = False) -> int:
-    print(f"\n🌱 Seed Concept: {seed}", flush=True)
-    variants = QueryExpander.expand(seed)
+def append(path, item):
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(item, ensure_ascii=False) + "\n")
 
-    print("🧠 Query Variants:", flush=True)
-    for idx, v in enumerate(variants, 1):
-        print(f"   {idx}. {v}", flush=True)
 
-    total_saved_for_seed = 0
+def compact(repo, field):
+    return dict(id=repo["id"], full_name=repo["full_name"], description=repo.get("description") or "",
+                stars=repo.get("stargazers_count", 0), forks=repo.get("forks_count", 0),
+                license=(repo.get("license") or {}).get("spdx_id"), language=repo.get("language"),
+                topics=repo.get("topics") or [], pushed_at=repo.get("pushed_at"),
+                field=classify(repo, field if field in FIELDS else "Other"))
 
-    for query in variants:
-        ranked_strategies = sorted(
-            SEARCH_STRATEGIES,
-            key=lambda strat: stats_tracker.get_score(query, f"{strat[0]}_{strat[1]}"),
-            reverse=True
-        )
 
-        for strat in ranked_strategies:
-            res = search_strategy_pass(
-                seed_concept=seed,
-                query=query,
-                strategy=strat,
-                claim_mgr=claim_mgr,
-                stats_tracker=stats_tracker,
-                rej_logger=rej_logger,
-                target_new=TARGET_NEW_CANDIDATES,
-                gate=gate,
-                dry_run=dry_run
-            )
-            total_saved_for_seed += res.get("saved", 0)
+class Discovery:
+    def __init__(self, directory, budget=48, gate=True):
+        self.output = directory / "repos.jsonl"
+        self.rejected = directory / "rejections.jsonl"
+        self.file = directory / "discovery.json"
+        self.state = json.loads(self.file.read_text(encoding="utf-8")) if self.file.exists() else {}
+        self.fields = self.state.setdefault("fields", {})
+        self.queries = self.state.setdefault("queries", {})
+        self.client = GitHub(self.state, budget)
+        self.gate = gate
+        self.ids, self.names = set(), set()
+        self.coverage, self.saved = Counter(), Counter()
+        for repo in rows(self.output):
+            if repo.get("full_name") and not self.known(repo):
+                self.remember(repo)
+                self.coverage[classify(repo)] += 1
+        for item in rows(self.rejected):
+            # Old duplicate logs do not prove a README was fetched.
+            if item.get("reason") == "duplicate" or not item.get("repo"):
+                continue
+            try:
+                age = time.time() - datetime.fromisoformat(item["timestamp"]).timestamp()
+            except (KeyError, ValueError, TypeError):
+                continue
+            if age < 30 * DAY and gate:
+                self.remember({"id": item.get("id"), "full_name": item["repo"]})
 
-    return total_saved_for_seed
+    def known(self, repo):
+        return str(repo.get("id")) in self.ids or normalize_repo_name(repo["full_name"]) in self.names
+
+    def remember(self, repo):
+        if repo.get("id"):
+            self.ids.add(str(repo["id"]))
+        self.names.add(normalize_repo_name(repo["full_name"]))
+
+    def reject(self, repo, query, reason):
+        self.remember(repo)
+        append(self.rejected, dict(id=repo["id"], repo=repo["full_name"], seed=query, reason=reason,
+                                   timestamp=datetime.now(timezone.utc).isoformat()))
+
+    def checkpoint(self):
+        temp = self.file.with_suffix(".tmp")
+        temp.write_text(json.dumps(self.state), encoding="utf-8")
+        temp.replace(self.file)
+
+    def choose(self, schedule, excluded):
+        # Underserved fields win ties. Continue the rotation across restarts.
+        def priority(field):
+            return (self.fields.get(field, {}).get("turns", 0), self.coverage[field])
+        for field in sorted(schedule, key=priority):
+            if field in excluded:
+                continue
+            queries = schedule[field]
+            start = self.fields.get(field, {}).get("cursor", 0)
+            for i in range(start, start + len(queries)):
+                seed = queries[i % len(queries)]
+                entry = self.queries.get(seed, {})
+                if entry.get("pending") or entry.get("after", 0) <= time.time():
+                    return field, seed, (i+1) % len(queries)
+        return None
+
+    def fetch_page(self, field, seed, entry):
+        page = entry.get("page", 1)
+        search = seed
+        if field == OPEN:
+            end = date.fromisoformat(entry.setdefault("end", (date.today()-timedelta(days=31)).isoformat()))
+            search += f" created:{end-timedelta(days=89)}..{end}"
+        if field in FIELDS or field == OPEN:
+            search += " is:public archived:false fork:false"
+        params = dict(q=search, sort=entry.get("sort", "stars"), order="desc", per_page=PAGE_SIZE, page=page)
+        data = self.client.get("search/repositories?" + urllib.parse.urlencode(params))
+        if not isinstance(data.get("items"), list) or data.get("incomplete_results"):
+            raise Pause("Incomplete page, cursor retained")
+        pending = []
+        owners = set()
+        for item in data["items"]:
+            if item.get("private") or self.known(item):
+                entry["skipped"] = entry.get("skipped", 0) + 1
+                continue
+            if self.gate:  # use the search response before spending a README request
+                ok, reason = cheap_metadata_filter(item)
+                if not ok:
+                    self.reject(item, seed, reason)
+                    continue
+            owner = item["full_name"].split("/")[0].casefold()
+            if owner not in owners:
+                pending.insert(len(owners), compact(item, field))
+                owners.add(owner)
+            else:
+                pending.append(compact(item, field))
+        entry["pending"] = pending
+        entry["fetched"] = entry.get("fetched", 0) + len(data["items"])
+        last = page*PAGE_SIZE >= min(1000, data.get("total_count", 1000)) or len(data["items"]) < PAGE_SIZE
+        if last:
+            entry.update(page=1, after=time.time() + 7*DAY)
+            entry["sort"] = "updated" if entry.get("sort", "stars") == "stars" else "stars"
+            if field == OPEN:
+                entry["end"] = (end-timedelta(days=90)).isoformat()
+                entry["after"] = 0
+        else:
+            entry["page"] = page + 1
+            if len(pending) < 5:
+                entry["after"] = time.time() + DAY
+
+    def turn(self, field, seed, cursor, per_field, quotas):
+        entry = self.queries.setdefault(seed, {})
+        if not entry.get("pending"):
+            self.fetch_page(field, seed, entry)
+        if entry["pending"] and self.client.calls.total() >= self.client.budget:
+            # A search-only final request must not push this page to the back
+            # of a full topic rotation.
+            return
+        meta = self.fields.setdefault(field, {})
+        meta.update(cursor=cursor, turns=meta.get("turns", 0) + 1)
+        self.checkpoint()
+        attempts = 0
+        for repo in entry["pending"][:]:
+            if attempts >= per_field:
+                break
+            if self.known(repo):
+                entry["pending"].remove(repo)
+                continue
+            category = repo["field"]
+            if quotas[category] >= per_field:
+                continue
+            readme = self.client.get(f"repos/{repo['full_name']}/readme", raw=True)
+            attempts += 1
+            quotas[category] += 1
+            if self.gate and len(readme.strip()) < 200:
+                self.reject(repo, seed, "readme_too_short")
+            else:
+                append(self.output, dict(repo, readme=readme))
+                self.remember(repo)
+                self.coverage[category] += 1
+                self.saved[category] += 1
+                entry["saved"] = entry.get("saved", 0) + 1
+            entry["pending"].remove(repo)
+        print(f"{field} / {seed} — {attempts} README requests, {len(entry['pending'])} queued", flush=True)
+
+    def run(self, schedule, per_field=3, loop=False):
+        visited, quotas = set(), Counter()
+        try:
+            while self.client.calls.total() < self.client.budget:
+                choice = self.choose(schedule, visited)
+                if not choice:
+                    if not loop or not visited:
+                        break
+                    visited.clear()
+                    quotas.clear()
+                    continue
+                self.turn(*choice, per_field, quotas)
+                visited.add(choice[0])
+                self.checkpoint()
+        except Pause as e:
+            print(e)
+            if self.client.calls.total() < self.client.budget:
+                raise
+        finally:
+            self.checkpoint()
+            print(f"{dict(self.client.calls)} calls, {self.saved.total()} saved across {len(self.saved)} fields")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="RepoRadar Enterprise Discovery Engine")
-    parser.add_argument("--seed", help='Single seed query e.g. "fastapi 0.115 async postgresql"')
-    parser.add_argument("--seeds-file", help="Path to text file with one seed query per line")
-    parser.add_argument("--gate", action="store_true", help="Enable quality-gate checks")
-    parser.add_argument("--loop", action="store_true", help="Run endless loop passes")
-    parser.add_argument("--dry-run", action="store_true", help="Dry-run simulation mode")
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--seed")
+    group.add_argument("--seeds-file", type=Path, default=DEFAULT_SEEDS)
+    parser.add_argument("--gate", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--loop", action="store_true", help="Allow multiple rotations within this budget")
+    parser.add_argument("--max-requests", type=int, default=48)
+    parser.add_argument("--per-field", type=int, default=3, help="README attempts per turn")
+    parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
-
-    if not TOKENS and not args.dry_run:
-        print("⚠️  No GITHUB_TOKEN in env — crawling unauthenticated (60 req/hr).")
-
-    seeds = []
-    if args.seeds_file:
-        with open(args.seeds_file, encoding="utf-8") as f:
-            seeds = [line.strip() for line in f if line.strip() and not line.startswith("#")]
-    elif args.seed:
-        seeds = [args.seed]
-    else:
-        parser.error("provide --seed or --seeds-file")
-
-    claim_mgr = GlobalClaimManager(OUT_FILE, REJECT_FILE)
-    stats_tracker = QueryStatsTracker(STATS_FILE)
-    rej_logger = RejectionLogger(REJECT_FILE)
-
-    pass_count = 1
-    t_start_global = time.time()
-    total_repos_saved_session = 0
-
-    while True:
-        print(f"\n🚀 Starting Crawl Pass #{pass_count} ({len(seeds)} seed concepts)...", flush=True)
-        pass_saved = 0
-        t0 = time.time()
-
-        for seed in seeds:
-            pass_saved += crawl_seed(seed, claim_mgr, stats_tracker, rej_logger, gate=args.gate, dry_run=args.dry_run)
-
-        elapsed = time.time() - t0
-        total_repos_saved_session += pass_saved
-        hrs_elapsed = (time.time() - t_start_global) / 3600.0
-        rate_per_hr = total_repos_saved_session / max(hrs_elapsed, 0.001)
-
-        print(f"\n🏁 Pass #{pass_count} Completed in {elapsed:.1f}s: {pass_saved} new repos saved | SESSION RATE: {rate_per_hr:.1f} high-quality repos/hr → {OUT_FILE}", flush=True)
-
-        if not args.loop or args.dry_run:
-            break
-
-        pass_count += 1
-        print("🔄 Resting 5s before next pass...", flush=True)
-        time.sleep(5)
+    schedule = {args.seed: [args.seed]} if args.seed else plan(args.seeds_file)
+    if args.max_requests < 1 or args.per_field < 1 or not schedule:
+        parser.error("Provide seeds and positive limits")
+    if args.dry_run:
+        print(f"{len(schedule)} fields, {sum(map(len, schedule.values()))} queries, "
+              f"at most {args.max_requests} requests, {args.per_field} READMEs per turn")
+        for field, seeds in schedule.items():
+            print(field, "→", seeds[0])
+        return
+    with single_writer(DATA_DIR):
+        try:
+            Discovery(DATA_DIR, args.max_requests, args.gate).run(schedule, args.per_field, args.loop)
+        except Pause:
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":

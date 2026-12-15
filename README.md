@@ -1,96 +1,78 @@
-<p align="center">
-  <img width="48" src="web/public/favicon.svg" alt="RepoRadar" />
-</p>
+# RepoRadar
 
-<h1 align="center">RepoRadar</h1>
+Search GitHub projects by name, topic, or the problem you want to solve. RepoRadar runs a local index and serves a React interface. Try `game engine`, `pdf invoice parser in Python`, `music 500+ stars`, or paste a repository URL. Press **/** or **Ctrl/⌘ K** for quick search.
 
-<p align="center">
-  <b>Google for repositories.</b> Type a problem in plain English, get the GitHub repos that actually solve it — ranked with proof.
-</p>
+A fresh installation includes 119 starter projects across 33 fields. The starter file contains public GitHub metadata collected on 15 December 2026, with some descriptions and topic labels edited for clarity. Counts reflect the snapshot. Starter entries link to their README on GitHub. Crawled entries include local README text and take precedence over starter metadata. Search covers the local index, which is a sample of GitHub.
 
-<p align="center">
-  <img src="https://img.shields.io/badge/local--first-4f46e5" alt="local-first" />
-  <img src="https://img.shields.io/badge/Python-3.11-blue" alt="Python" />
-  <img src="https://img.shields.io/badge/React-19-61dafb" alt="React 19" />
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="license" />
-</p>
+## Start the site
 
----
+Use Python 3.11+ and Node 22.12+ (Node 24 recommended). No GitHub token, model download, or Python package installation is required for keyword search. On Windows, run `start.bat`. On other systems, run these commands from the project root.
 
-## The problem
-
-Keyword search finds repos whose *name* or *README* happens to repeat the words you typed. It fails at the thing people actually do: **describing a problem in plain English.** So the perfect — but obscure, low-star — library that already solves it stays hidden, drowned out by famous-but-wrong results.
-
-## What RepoRadar does differently
-
-RepoRadar reads the **actual contents** of every README, then matches your query two ways and fuses the results:
-
-| Engine | What it catches | Example |
-|--------|----------------|---------|
-| 🔤 **BM25** (keyword) | Your exact words | typing "banana game" |
-| 🧠 **Semantic** (embeddings) | *Meaning*, even with different wording | "a game where I raise and level up cute animal characters" → the Banana Level Up repo |
-
-A small LLM first converts your plain-English query into structured search filters ("understand" → language, min stars, recency), so you can say *"pdf invoice parser made in python"* and it figures out the rest.
-
-**Every result shows why it ranked** — the matched snippet from the README, which engines matched, and a similarity meter. No black box.
-
-## Architecture
-
-**Local-first and $0.** No database server, no API fees — everything runs on your machine.
-
-```
-crawler.py          GitHub API crawler → repos.jsonl (rate-limit aware)
-search_core.py      BM25 keyword index
-embed.py            Semantic embeddings (all-MiniLM-L6-v2, local ONNX)
-             ┌────────────────────────────────────────┐
-query_understand.py │ LLM (Groq free tier) → structured filters
-                    │  (falls back to local rules if no key)
-search (fused)      RRF merge: BM25 + semantic → ranked results
-server.py           Persistent HTTP server (+ serves the React UI)
-web/                React 19 + Vite + Tailwind + shadcn/ui (light)
+```sh
+npm ci --prefix web
+npm run build
+python server.py --open
 ```
 
-## Run it
+Open http://127.0.0.1:8123. For development, leave the Python server running and use `npm run dev` in another terminal. The Vite proxy forwards API requests to port 8123. To use the command line, run `python search.py "offline maps"`.
 
-Windows:
+## Grow the index within a request budget
 
-```bat
-start.bat
+```sh
+python crawler/crawler.py --dry-run
+python crawler/crawler.py --max-requests 48 --per-field 3
+python crawler/crawler.py --max-requests 160 --loop
+python crawler/crawler.py --seed "topic:astronomy" --max-requests 8
 ```
 
-It kills stale servers, sets up the venv + dependencies, builds semantic vectors (if missing), builds the React frontend, and opens `http://localhost:8123`.
+- Each invocation defaults to 48 application requests total across search pages and README calls. GitHub may also redirect requests. The default turn allows up to three README attempts. The same cap applies across queries that return projects classified in the same field during a rotation. The crawler may stop early when the rotation finishes, GitHub asks it to wait, or a request fails. `--loop` allows more rotations within the same budget.
+- Both Windows launchers now run one scheduler. It locks the data directory, reads previous IDs and canonical names, skips duplicate and low-quality candidates before README retrieval, and retains unprocessed candidates, page cursors and cooldowns in `crawler/data/discovery.json`. It stops on rate limits and observes GitHub's retry time on restart. Old duplicates in rejection logs are ignored. Other rejections expire after 30 days.
+- `crawler/seeds_universal.txt` groups topics by field. Fields with fewer completed turns go first. Existing coverage breaks ties in favor of underrepresented fields. The open search rotates star ranges and creation dates without restricting topic, language, country, or field. Edit the topic file to extend coverage, or supply `--seeds-file` with one plain query per line. A project's primary field is estimated from topics and description.
+- The quality gate excludes archived, disabled, private and forked projects, projects under 30 days old or inactive for more than two years, and READMEs shorter than 200 characters. Projects without a recognized license need 50 stars or 10 forks. `--no-gate` relaxes checks for new candidates. Private repositories are always excluded. Review each project's license before reuse.
+- Set `GITHUB_TOKEN` in the environment or an ignored root `.env` for authenticated access. Only public access is needed. The crawler never sends tokens to the frontend. Legacy files in `crawler/data/` stay in place. Stop any old crawler processes before switching. Restart the site after a crawl to load new records.
 
-Or manually:
+## Ranking and optional features
 
-```bash
-# 1. Python dependencies
-python -m venv .venv
-.venv/Scripts/python -m pip install fastembed groq numpy
+The default feed interleaves fields. Text search uses an inverted BM25 index, boosts names and topics, prioritizes exact repository names, and suggests close spellings for single unknown terms. Filters apply before pagination. When embeddings are available, reciprocal rank fusion combines independent keyword and semantic ranks.
 
-# 2. Crawl repos (optional — seed several hundred repos)
-# 3. Build semantic vectors (one-time, ~10 min on 6k repos)
-.venv/Scripts/python embed.py build
-
-# 4. Run the server
-.venv/Scripts/python server.py --port 8123
-# → http://localhost:8123
+```sh
+python -m pip install fastembed numpy
+python embed.py build
+python server.py --open
 ```
 
-> Optional: set `GROQ_API_KEY` in `.env` for LLM query understanding. Without it, it runs on local matching rules (source: `rules` instead of `llm`).
+The first vector build downloads a model. Repeat the build to append vectors for newly indexed names. If you replace an existing dataset or change text under the same name, back up and move both `vectors.npy` and `vector_names.jsonl` out of `crawler/data` before rebuilding. Run the build and the server in the same Python environment.
+
+To opt into remote parsing, install `groq` and set `GROQ_API_KEY` in the environment or root `.env`. Longer queries may then be sent to Groq. Successful parses are cached by query and date. Use `--no-llm` to force local rules. The web client requests GitHub avatars and Google Fonts. Saved items, preferences, and recent searches use browser storage. Server query statistics, including recent query strings, are in memory. Keep the server on localhost or provide access control before sharing it.
 
 ## API
 
-```
-GET /api/health      → { status, repos }
-GET /api/search?q=…  → { query, understood, results[], elapsed_ms }
-GET /api/stats       → query log + counters
+| Route | Result |
+| --- | --- |
+| `GET /api/health` | Index size and semantic availability |
+| `GET /api/discover` | Paginated, field-balanced projects |
+| `GET /api/search?q=offline+maps` | Results, matching text, filters, total, elapsed time |
+| `GET /api/repo?name=ollama/ollama` | Project details and available README |
+| `GET /api/popular` | Top projects, available fields and language counts |
+| `GET /api/stats` | Query counts, recent queries and uptime |
+
+Discovery and search accept `field`, `language`, `min_stars`, `updated_after` (ISO date), `sort` (rrf, stars, updated, bm25 or sem), `offset`, and `limit` (1–100).
+
+## Verification
+
+```sh
+python -m unittest -v
+npm run build
+npm run lint
+python -m pip install playwright
+python -m playwright install chromium
+python smoke_web.py
 ```
 
-## Status
+The offline tests use temporary crawl data and simulated GitHub responses. The browser check runs the built app on a temporary port, exercises the core flow at desktop and phone widths and writes screenshots to `screenshots/`.
 
-- ✅ Crawler — GitHub API, rate-limit aware, resume-able
-- ✅ Search core — BM25 + semantic embeddings, fused (RRF)
-- ✅ Query understanding — Groq LLM → structured filters (rules fallback)
-- ✅ Web UI — React 19 + shadcn/ui, light professional theme
-- ✅ Persistent server — sub-second responses, query logging
-- 🚧 Scale the index — currently ~6k repos, targeting 100k
+## Design references
+
+- [GitHub REST best practices](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api) informed serial requests and cooldown handling.
+- [Nielsen Norman Group usability heuristics](https://www.nngroup.com/articles/ten-usability-heuristics/) informed visible filters, shortcuts, and reversible navigation. [Response time guidance](https://www.nngroup.com/articles/response-times-3-important-limits/) informed loading and error feedback.
+- [W3C motion guidance](https://www.w3.org/WAI/WCAG22/Understanding/animation-from-interactions.html) informed the reduced-motion styles.

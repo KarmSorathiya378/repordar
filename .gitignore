@@ -34,3 +34,4 @@ crawler/data/vector_names.jsonl
 
 # Vite build output
 web/dist/
+/screenshots/

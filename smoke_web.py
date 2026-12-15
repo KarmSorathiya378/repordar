@@ -1,0 +1,58 @@
+"""Browser smoke check for the built app. Requires Playwright and Chromium."""
+from pathlib import Path
+from threading import Thread
+from playwright.sync_api import sync_playwright, expect
+
+import server
+from engine import RepoRadarEngine
+
+
+def check(browser, url, width):
+    page = browser.new_page(viewport={"width": width, "height": 920}, reduced_motion="reduce")
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.goto(url, wait_until="domcontentloaded")
+    expect(page.locator("article.repo")).to_have_count(12)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.screenshot(path=f"screenshots/home-{width}.png")
+    page.get_by_role("button", name="Filters", exact=True).click()
+    page.get_by_label("Language", exact=True).select_option("Python")
+    page.get_by_role("button", name="Apply filters").click()
+    expect(page.locator("article.repo .language").first).to_have_text("Python")
+    page.get_by_role("button", name="Reset filters").click()
+    box = page.get_by_role("textbox", name="Search repositories")
+    box.fill("godot")
+    box.press("Enter")
+    save = page.get_by_role("button", name="Save godotengine/godot", exact=True)
+    save.click()
+    page.get_by_role("button", name="Inspect godotengine/godot").click()
+    expect(page.get_by_role("dialog")).to_contain_text("godotengine/godot")
+    page.keyboard.press("Escape")
+    page.get_by_role("navigation").get_by_text("Saved", exact=False).click()
+    expect(page.locator("article.repo")).to_have_count(1)
+    page.reload(wait_until="domcontentloaded")
+    expect(page.get_by_role("button", name="Unsave godotengine/godot")).to_be_visible()
+    page.keyboard.press("Control+k")
+    expect(page.get_by_role("dialog")).to_contain_text("Quick search")
+    assert not errors, errors
+    page.close()
+
+
+def main():
+    assert Path("web/dist/index.html").is_file(), "Build the frontend first"
+    server._engine = RepoRadarEngine(semantic=False)
+    server._engine._skip_llm = True
+    with server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler) as http:
+        Thread(target=http.serve_forever, daemon=True).start()
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch()
+                for width in (1440, 390):
+                    check(browser, f"http://127.0.0.1:{http.server_port}/", width)
+                browser.close()
+        finally:
+            http.shutdown()
+
+
+if __name__ == "__main__":
+    main()

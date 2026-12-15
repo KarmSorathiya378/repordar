@@ -12,6 +12,8 @@ export interface Understood {
 }
 
 export interface RepoResult {
+  field?: string
+  starter?: boolean
   full_name: string
   stars: number
   forks?: number
@@ -42,6 +44,9 @@ export interface RepoDetail {
 }
 
 export interface SearchOptions {
+  field?: string
+  offset?: number
+  updated_after?: string
   limit?: number
   min_stars?: number
   language?: string
@@ -50,13 +55,15 @@ export interface SearchOptions {
 
 const BASE = '' // same origin in prod; vite dev proxies /api
 
-async function get<T>(path: string): Promise<T> {
-  const r = await fetch(BASE + path)
+async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const r = await fetch(BASE + path, { signal })
   if (!r.ok) throw new Error(`HTTP ${r.status}`)
   return r.json()
 }
 
 export interface SearchResponse {
+  correction?: string | null
+  total: number
   query: string
   understood: Understood
   results: RepoResult[]
@@ -91,19 +98,21 @@ export interface PopularLanguage {
 }
 
 export interface PopularResponse {
+  fields: Record<string, number>
+  starter: number
+  semantic: boolean
   total: number
   popular: PopularRepo[]
   languages: PopularLanguage[]
 }
 
-export function apiSearch(q: string, options: SearchOptions = {}): Promise<SearchResponse> {
+export function apiSearch(q: string, options: SearchOptions = {}, signal?: AbortSignal): Promise<SearchResponse> {
   const params = new URLSearchParams()
-  params.set('q', q)
-  if (options.limit) params.set('limit', String(options.limit))
-  if (options.min_stars) params.set('min_stars', String(options.min_stars))
-  if (options.language) params.set('language', options.language)
-  if (options.sort) params.set('sort', options.sort)
-  return get(`/api/search?${params.toString()}`)
+  if (q) params.set('q', q)
+  for (const [key, value] of Object.entries(options)) {
+    if (value != null && value !== '') params.set(key, String(value))
+  }
+  return get('/api/' + (q ? 'search' : 'discover') + '?' + params, signal)
 }
 
 export function apiRepoDetail(name: string): Promise<RepoDetail> {
