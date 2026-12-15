@@ -12,6 +12,8 @@ export interface Understood {
 }
 
 export interface RepoResult {
+  problem?: string
+  solution?: string
   field?: string
   starter?: boolean
   full_name: string
@@ -30,6 +32,8 @@ export interface RepoResult {
 }
 
 export interface RepoDetail {
+  problem?: string
+  solution?: string
   id?: number
   full_name: string
   description: string

@@ -5,13 +5,15 @@ from functools import lru_cache
 from pathlib import Path
 from difflib import get_close_matches
 import json
+import math
 import re
 import sys
 import threading
 import time
 
 from query_understand import parse_query
-from search_core import BM25Index, OUT_FILE, extract_snippet, highlight, tokenize
+from crawler.purpose import FILLER
+from search_core import BM25Index, OUT_FILE, concepts, extract_snippet, highlight
 
 
 def rrf_fuse(bm25, sem, k=60):
@@ -46,6 +48,7 @@ def summary(doc):
     license_id = doc.get("license")
     return dict(full_name=name, stars=doc["stars"], forks=doc["forks"],
                 description=doc.get("description") or "", field=doc["field"],
+                problem=doc.get("problem", ""), solution=doc.get("description") or "",
                 topics=doc["topics"][:10], language=doc.get("language"),
                 license=license_id.get("spdx_id") if isinstance(license_id, dict) else license_id,
                 pushed_at=doc.get("pushed_at"), url="https://github.com/"+name,
@@ -65,11 +68,10 @@ class RepoRadarEngine:
         self.languages = Counter(d["language"] for d in self.idx.docs if d.get("language"))
         self.starter_count = sum(bool(d.get("starter")) for d in self.idx.docs)
         self.by_stars = sorted(self.idx.docs, key=lambda d: -d["stars"])
-        # Fresh installations use the curated order. Larger indexes mix fields by popularity.
-        self.featured = list(diversify(self.idx.docs if self.starter_count == self.idx.N else self.by_stars))
-        self.label_terms = sorted({term for d in self.idx.docs
-                                   for term in tokenize(d["full_name"] + " " + " ".join(d["topics"]))
-                                   if len(term) >= 5})
+        # A useful starting task for each field, followed by other projects in star order.
+        discover = sorted(self.by_stars, key=lambda d: not d.get("problem"))
+        self.featured = list(diversify(discover))
+        self.label_terms = self.idx.labels
         self.model = None
         if semantic:
             self._vectors(path.parent)
@@ -140,7 +142,9 @@ class RepoRadarEngine:
                     and (doc.get("pushed_at") or "")[:10] >= after)
 
         text = parsed["semantic"]
-        terms = set(tokenize(" ".join(parsed["keywords"]) or text))
+        terms = set(concepts(" ".join(parsed["keywords"]) or text))
+        if not raw:
+            terms = terms - FILLER or terms
         target = re.sub(r"^https?://github\.com/", "", query.casefold()).rstrip("/").removesuffix(".git")
         scores = {}
         correction = None
@@ -149,16 +153,21 @@ class RepoRadarEngine:
         if len(terms) == 1:
             word = next(iter(terms))
             if 5 <= len(word) <= 40 and word not in self.idx.df:
-                close = get_close_matches(word, self.label_terms, n=1, cutoff=0.84)
+                candidates = (term for term in self.label_terms if abs(len(term) - len(word)) <= 2
+                              and term[:1] == word[:1])
+                close = get_close_matches(word, candidates, n=1, cutoff=0.84)
                 if close:
                     correction = close[0]
-                    terms = {correction}
+                    target = correction
+                    terms = set(concepts(correction))
         if terms:
             lexical = []
-            for idx, score in self.idx.score_terms(sorted(terms)):
+            for idx, score in self.idx.score_terms(sorted(terms), allowed):
                 doc = self.idx.docs[idx]
-                if allowed(doc):
-                    lexical.append(dict(full_name=doc["full_name"], stars=doc["stars"], score=round(score, 4)))
+                # A small adoption prior breaks near ties, without excluding small projects.
+                score *= 1 + min(5, math.log10(1 + doc["stars"])) * 0.07
+                lexical.append(dict(full_name=doc["full_name"], stars=doc["stars"], score=round(score, 4)))
+            lexical.sort(key=lambda item: -item["score"])
             semantic = []
             if self.model is not None and text:
                 try:
@@ -185,7 +194,8 @@ class RepoRadarEngine:
             result = summary(doc)
             if scores:
                 result.update(scores[doc["full_name"]])
-                snippet = extract_snippet(doc.get("readme") or "", terms)
+                snippet = extract_snippet(doc.get("problem") or "", terms)
+                snippet = snippet or extract_snippet(doc.get("readme") or "", terms)
                 snippet = snippet or extract_snippet(result["description"], terms)
                 if not snippet:
                     snippet = extract_snippet(result["full_name"] + " " + " ".join(doc["topics"]), terms)

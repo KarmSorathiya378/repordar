@@ -32,7 +32,8 @@ export function RepoDrawer({ repo, onClose, onTopicClick }: {
   return (
     <Dialog title="Repository details" close={onClose} drawer>
       <h3>{repo.full_name}</h3>
-      <p>{data.description}</p>
+      {data.problem && <><h3>Use case</h3><p>{data.problem}</p><h3>How it helps</h3></>}
+      <p>{data.solution || data.description}</p>
       <div className="info-row">
         <span><Star size={15} className="star"/>{data.stars.toLocaleString()}</span>
         <span><GitFork size={15}/>{data.forks?.toLocaleString() || 0}</span>
@@ -48,7 +49,7 @@ export function RepoDrawer({ repo, onClose, onTopicClick }: {
       {detail?.readme ? <>
         <input className="control" aria-label="Find in README" placeholder="Find in README…" value={filter} onChange={e => setFilter(e.target.value)}/>
         <pre>{lines?.join('\n') || 'No matching lines'}</pre>
-      </> : detail || error ? <p>{error ? 'Local details unavailable.' : 'This entry has no local README.'} <a className="link" href={url+'#readme'} target="_blank" rel="noreferrer">Read it on GitHub ↗</a></p>
+      </> : detail || error ? <p>{error && 'Details unavailable. '}<a className="link" href={url+'#readme'} target="_blank" rel="noreferrer">Read the documentation on GitHub ↗</a></p>
         : <p role="status">Loading README…</p>}
       {detail && <details><summary>Repository metadata</summary><pre>{JSON.stringify({ ...detail, readme: undefined }, null, 2)}</pre></details>}
     </Dialog>

@@ -10,6 +10,7 @@ Usage:
 """
 
 import argparse
+import gzip
 import json
 import math
 import re
@@ -17,6 +18,7 @@ import sys
 import time
 from collections import Counter, defaultdict
 from crawler.fields import classify
+from crawler.purpose import CANONICAL, normalize, task_for
 from pathlib import Path
 
 DATA_DIR = Path(__file__).parent / "crawler" / "data"
@@ -31,6 +33,7 @@ which who why will with you your not can do did does done i me my
 
 TOKEN_RE = re.compile(r"[^\W_]+(?:\.[^\W_]+)*(?:\+\+|#)?")
 STARTER = Path(__file__).parent / "crawler" / "starter.json"
+SNAPSHOT = STARTER.with_name("hosted-catalog.jsonl")
 
 
 def records(path=OUT_FILE, include_starter=True):
@@ -46,6 +49,8 @@ def records(path=OUT_FILE, include_starter=True):
                     except ValueError:
                         continue
         if include_starter:
+            if path == OUT_FILE and SNAPSHOT.is_file():
+                yield from records(SNAPSHOT, include_starter=False)
             for item in json.loads(STARTER.read_text(encoding="utf-8")):
                 yield dict(item, starter=True)
 
@@ -66,6 +71,8 @@ def records(path=OUT_FILE, include_starter=True):
         for key in ("stars", "forks"):
             rec[key] = rec.get(key) or 0
         rec["topics"] = rec.get("topics") or []
+        if "problem" not in rec and path != SNAPSHOT:
+            rec["problem"] = task_for(rec)
         yield rec
 
 
@@ -78,6 +85,10 @@ def tokenize(text: str) -> list[str]:
             continue
         toks.append(t)
     return toks
+
+
+def concepts(text):
+    return [CANONICAL.get(word, word) for word in tokenize(normalize(text))]
 
 
 class BM25Index:
@@ -101,6 +112,8 @@ class BM25Index:
             parts.append(rec["full_name"])       # owner/name
         if rec.get("description"):
             parts.append(rec["description"])
+        if rec.get("problem"):
+            parts.append(rec["problem"])
         if rec.get("topics"):
             parts.append(" ".join(rec["topics"]))
         if rec.get("language"):
@@ -111,11 +124,19 @@ class BM25Index:
         return "\n".join(parts)
 
     def load(self, path: Path = OUT_FILE, max_repos: int | None = None, include_starter=None) -> int:
+        if path.suffix == ".gz":
+            with gzip.open(path, "rt", encoding="utf-8") as stream:
+                self.docs, self.doc_len, self.postings, self.labels = json.load(stream)
+            self.docs_by_name = {doc["full_name"]: doc for doc in self.docs}
+            self.df = {term: len(values) for term, values in self.postings.items()}
+            self.N = len(self.docs)
+            self.avgdl = sum(self.doc_len) / max(self.N, 1) or 1.0
+            return self.N
         if include_starter is None:
             include_starter = path == OUT_FILE
         self.docs, self.doc_text, self.doc_len = [], [], []
-        self.df.clear()
-        self.postings.clear()
+        self.df = defaultdict(int)
+        self.postings = defaultdict(list)
         self.docs_by_name = {}
         for rec in records(path, include_starter):
             idx = len(self.docs)
@@ -123,18 +144,22 @@ class BM25Index:
             self.docs_by_name[rec["full_name"]] = rec
             text = self._build_text(rec)
             self.doc_text.append(text)
-            counts = Counter(tokenize(text))
+            counts = Counter(concepts(text))
             self.doc_len.append(counts.total())
             # Weight title, description and topic hits above incidental README hits.
-            counts.update(tokenize(rec["full_name"]) * 3)
-            counts.update(tokenize(" ".join(rec["topics"])) * 2)
-            counts.update(tokenize(rec.get("description") or ""))
+            counts.update(concepts(rec["full_name"]) * 3)
+            counts.update(concepts(" ".join(rec["topics"])) * 2)
+            counts.update(concepts(rec.get("description") or ""))
+            counts.update(concepts(rec.get("problem") or "") * 2)
             for term, freq in counts.items():
                 self.df[term] += 1
                 self.postings[term].append((idx, freq))
             if max_repos and len(self.docs) >= max_repos:
                 break
         self.N = len(self.docs)
+        self.labels = sorted({term for d in self.docs
+                              for term in tokenize(d["full_name"] + " " + " ".join(d["topics"]))
+                              if len(term) >= 5})
         self.avgdl = sum(self.doc_len) / max(self.N, 1) or 1.0
         return self.N
 
@@ -142,16 +167,26 @@ class BM25Index:
         df = self.df.get(term, 0)
         return math.log(1 + (self.N - df + 0.5) / (df + 0.5))
 
-    def score_terms(self, terms: list[str]) -> list[tuple[int, float]]:
+    def score_terms(self, terms: list[str], allowed=None) -> list[tuple[int, float]]:
         """Return list of (doc_idx, score) for docs matching any term."""
         accum: dict[int, float] = defaultdict(float)
+        matches = Counter()
         for term in terms:
             idf = self._idf(term)
             if idf == 0:
                 continue
             for doc, cnt in self.tf_entries(term):
+                if allowed is not None and not allowed(self.docs[doc]):
+                    continue
+                matches[doc] += 1
                 denom = cnt + self.k1 * (1 - self.b + self.b * self.doc_len[doc] / self.avgdl)
                 accum[doc] += idf * (cnt * (self.k1 + 1)) / max(denom, 1e-9)
+        if len(terms) > 1 and matches:
+            # Prefer broad coverage of a user's task to one rare word.
+            best_match = max(matches.values())
+            threshold = best_match if best_match <= 3 else max(3, best_match * 0.7)
+            accum = {doc: score * matches[doc] for doc, score in accum.items()
+                     if matches[doc] >= threshold}
         return sorted(accum.items(), key=lambda kv: -kv[1])
 
     def tf_entries(self, term):
@@ -160,7 +195,7 @@ class BM25Index:
 
 def extract_snippet(text: str, terms: set[str], span: int = 160) -> str:
     """Use character offsets. Prefer windows covering distinct query words."""
-    hits = [m for m in TOKEN_RE.finditer(text) if m.group().casefold() in terms]
+    hits = [m for m in TOKEN_RE.finditer(text) if CANONICAL.get(m[0].casefold(), m[0].casefold()) in terms]
     if not hits:
         return ""
     left, best, start = 0, (0, 0), 0
@@ -183,11 +218,11 @@ def extract_snippet(text: str, terms: set[str], span: int = 160) -> str:
 
 
 def highlight(text: str, terms: set[str]) -> str:
-    return TOKEN_RE.sub(lambda m: f"**{m[0]}**" if m[0].casefold() in terms else m[0], text)
+    return TOKEN_RE.sub(lambda m: f"**{m[0]}**" if CANONICAL.get(m[0].casefold(), m[0].casefold()) in terms else m[0], text)
 
 
 def search(query: str, index: BM25Index, limit: int = 10, min_stars: int = 0) -> list[dict]:
-    terms = set(tokenize(query))
+    terms = set(concepts(query))
     if not terms:
         return []
     scored = index.score_terms(list(terms))

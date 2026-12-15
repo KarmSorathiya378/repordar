@@ -6,7 +6,8 @@ import server
 from engine import RepoRadarEngine
 
 snapshot = Path(__file__).resolve().parents[1] / "crawler" / "hosted-catalog.jsonl"
-server._engine = RepoRadarEngine(path=snapshot, semantic=False)
+compiled = snapshot.with_name("catalog-index.json.gz")
+server._engine = RepoRadarEngine(path=compiled if compiled.is_file() else snapshot, semantic=False)
 server._engine._skip_llm = True
 
 

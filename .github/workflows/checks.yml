@@ -16,6 +16,7 @@ jobs:
           node-version: '24'
       - run: python -m unittest -v
       - run: python crawler/crawler.py --dry-run
+      - run: python build_catalog.py
       - run: npm ci --include=dev
         working-directory: web
       - run: npm audit --prefix web --audit-level=high

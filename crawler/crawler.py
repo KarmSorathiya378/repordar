@@ -15,8 +15,10 @@ import urllib.request
 
 if __package__:
     from .fields import DEFAULT_SEEDS, FIELDS, classify
+    from .purpose import task_for
 else:
     from fields import DEFAULT_SEEDS, FIELDS, classify
+    from purpose import task_for
 
 DATA_DIR = Path(__file__).with_name("data")
 OPEN = "Open discovery"
@@ -42,6 +44,7 @@ def plan(path=DEFAULT_SEEDS):
                 fields.setdefault(name.strip(), []).append(query)
                 seen.add(query.casefold())
     if path.resolve() == DEFAULT_SEEDS.resolve():
+        fields["Creator tools"].insert(0, 'instagram "comment" "DM" automation in:name,description')
         # Include small projects without a topic or programming language.
         fields = {OPEN: ["stars:20..250", "stars:251..2000", "stars:>2000", "stars:2..19"], **fields}
     return fields
@@ -137,7 +140,7 @@ class GitHub:
                     return response.read(48000).decode("utf-8", "replace")[:12000]
                 return json.load(response)
         except urllib.error.HTTPError as e:
-            if raw and e.code == 404:
+            if raw and e.code in (404, 410, 451):
                 return ""
             if e.code in (403, 429):
                 delay = int(e.headers.get("Retry-After") or 60)
@@ -261,6 +264,8 @@ class Discovery:
             for i in range(start, start + len(queries)):
                 seed = queries[i % len(queries)]
                 entry = self.queries.get(seed, {})
+                if entry.get("retry_at", 0) > time.time():
+                    continue
                 if entry.get("pending") or entry.get("after", 0) <= time.time():
                     return field, seed, (i+1) % len(queries)
         return None
@@ -301,8 +306,12 @@ class Discovery:
             entry.update(page=1, after=time.time() + 7*DAY)
             entry["sort"] = "updated" if entry.get("sort", "stars") == "stars" else "stars"
             if field == OPEN:
-                entry["end"] = (end-timedelta(days=90)).isoformat()
-                entry["after"] = 0
+                previous = end - timedelta(days=90)
+                if previous.year < 2008:
+                    entry.pop("end")
+                else:
+                    entry["end"] = previous.isoformat()
+                    entry["after"] = 0
         else:
             entry["page"] = page + 1
             if len(pending) < 5:
@@ -336,15 +345,15 @@ class Discovery:
             if self.gate and len(readme.strip()) < 200:
                 self.reject(repo, seed, "readme_too_short")
             else:
-                append(self.output, dict(repo, readme=readme))
+                append(self.output, dict(repo, readme=readme, problem=task_for(repo)))
                 self.remember(repo)
                 self.coverage[category] += 1
                 self.saved[category] += 1
                 entry["saved"] = entry.get("saved", 0) + 1
             entry["pending"].remove(repo)
-        print(f"{field} / {seed} — {attempts} README requests, {len(entry['pending'])} queued", flush=True)
+        print(f"{field} / {seed} - {attempts} README requests, {len(entry['pending'])} queued", flush=True)
 
-    def run(self, schedule, per_field=3, loop=False):
+    def run(self, schedule, per_field=3, loop=False, defer_failures=False):
         visited, quotas = set(), Counter()
         try:
             while self.client.calls.total() < self.client.budget:
@@ -355,7 +364,13 @@ class Discovery:
                     visited.clear()
                     quotas.clear()
                     continue
-                self.turn(*choice, per_field, quotas)
+                try:
+                    self.turn(*choice, per_field, quotas)
+                except Pause:
+                    # A stale page or broken README must not starve unrelated fields.
+                    if defer_failures and self.state.get("resume_at", 0) <= time.time() and self.active:
+                        self.queries[self.active]["retry_at"] = time.time() + 900
+                    raise
                 visited.add(choice[0])
                 self.checkpoint()
         finally:
@@ -370,6 +385,8 @@ def main():
     group.add_argument("--seeds-file", type=Path, default=DEFAULT_SEEDS)
     parser.add_argument("--gate", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--loop", action="store_true", help="Allow multiple rotations within this budget")
+    parser.add_argument("--continuous", action="store_true", help="Repeat bounded runs with cooldowns")
+    parser.add_argument("--skip-hosted", action="store_true", help="Skip projects in the public snapshot")
     parser.add_argument("--max-requests", type=int, default=48)
     parser.add_argument("--per-field", type=int, default=3, help="README attempts per turn")
     parser.add_argument("--dry-run", action="store_true")
@@ -381,13 +398,28 @@ def main():
         print(f"{len(schedule)} fields, {sum(map(len, schedule.values()))} queries, "
               f"at most {args.max_requests} requests, {args.per_field} READMEs per turn")
         for field, seeds in schedule.items():
-            print(field, "→", seeds[0])
+            print(field, "->", seeds[0])
         return
     with single_writer(DATA_DIR):
-        try:
-            Discovery(DATA_DIR, args.max_requests, args.gate).run(schedule, args.per_field, args.loop)
-        except Pause as e:
-            raise SystemExit(str(e)) from e
+        while True:
+            crawl = Discovery(DATA_DIR, args.max_requests, args.gate)
+            if args.skip_hosted:
+                for repo in rows(DATA_DIR.parent / "hosted-catalog.jsonl"):
+                    if not crawl.known(repo):
+                        crawl.remember(repo)
+                        crawl.coverage[classify(repo)] += 1
+            try:
+                crawl.run(schedule, args.per_field, args.loop or args.continuous,
+                          defer_failures=args.continuous or args.skip_hosted)
+            except Pause as e:
+                if not args.continuous and not (args.skip_hosted and crawl.saved.total()):
+                    raise SystemExit(str(e)) from e
+                print(e, flush=True)
+            if not args.continuous:
+                break
+            delay = max(300, crawl.state.get("resume_at", 0) - time.time())
+            print(f"Next batch in {delay:.0f}s", flush=True)
+            time.sleep(delay)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,42 @@
+name: Refresh public catalog
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+concurrency:
+  group: catalog-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v5
+        with:
+          path: |
+            crawler/data/discovery.sqlite3
+            crawler/data/rejections.jsonl
+          key: discovery-v1-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            discovery-v1-${{ github.ref_name }}-
+      - name: Discover public projects
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python crawler/crawler.py --skip-hosted --loop --max-requests 200 --per-field 4
+      - name: Verify and publish metadata
+        run: |
+          python export_hosted_catalog.py
+          git diff --quiet -- crawler/hosted-catalog.jsonl && exit 0
+          python build_catalog.py
+          python -m unittest -q
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- crawler/hosted-catalog.jsonl
+          git commit -m 'Refresh public repository catalog'
+          git push origin HEAD:"$GITHUB_REF"

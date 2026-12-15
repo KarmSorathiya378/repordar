@@ -12,6 +12,8 @@ from urllib.request import urlopen
 import server
 from crawler.crawler import Discovery, GitHub, Pause, append, plan, rows, single_writer
 from crawler.fields import FIELDS, classify
+from crawler.purpose import task_for
+from export_hosted_catalog import export
 from engine import RepoRadarEngine, rrf_fuse
 from query_understand import parse_query
 from search_core import BM25Index, extract_snippet, highlight, tokenize
@@ -161,6 +163,29 @@ class SearchTests(unittest.TestCase):
         result = rrf_fuse([a,b],[b])
         self.assertEqual(result[0]["full_name"], "b")
         self.assertAlmostEqual(result[0]["rrf"], 1/61 + 1/62)
+
+    def test_task_search_and_catalog_refresh(self):
+        source = self.path.with_name("new.jsonl")
+        snapshot = self.path.with_name("public.jsonl")
+        append(snapshot, dict(id=42, full_name="team/old", description="A previously crawled repository"))
+        append(source, dict(id=43, full_name="team/inbox", description="Instagram comment-to-DM automation",
+                            readme="Local content only", topics=["instagram-automation"]))
+        append(source, dict(id=44, full_name="team/hidden", private=True))
+        export(source, snapshot)
+        export(source, snapshot)
+        catalog = list(rows(snapshot))
+        self.assertEqual(sum(d["full_name"] == "team/old" for d in catalog), 1)
+        self.assertEqual(sum(d["full_name"] == "team/inbox" for d in catalog), 1)
+        self.assertFalse(any("readme" in d or d["full_name"] == "team/hidden" for d in catalog))
+        engine = RepoRadarEngine(False, snapshot, semantic=False)
+        engine._skip_llm = True
+        for phrase in ("Zorcha.com", "send a DM when someone comments on Instagram"):
+            first = engine.search(phrase)["results"][0]
+            self.assertEqual(first["full_name"], "team/inbox")
+            self.assertIn("Instagram", first["problem"])
+            self.assertIn("comment-to-DM", first["solution"])
+        self.assertEqual(engine.search("back up my pictures")["results"][0]["full_name"], "immich-app/immich")
+        self.assertFalse(task_for({"description": "A toolkit for Python"}))
 
     def test_real_character_offsets_case_and_tokens(self):
         text = "line " * 100 + "PDF Invoice Parser"

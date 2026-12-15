@@ -2,7 +2,7 @@
 
 Search GitHub projects by name, topic, or the problem you want to solve. RepoRadar runs a local index and serves a React interface. Try `game engine`, `pdf invoice parser in Python`, `music 500+ stars`, or paste a repository URL. Press **/** or **Ctrl/⌘ K** for quick search.
 
-A fresh installation includes 119 starter projects across 33 fields. The starter file contains public GitHub metadata collected on 15 December 2026, with some descriptions and topic labels edited for clarity. Counts reflect the snapshot. Starter entries link to their README on GitHub. Crawled entries include local README text and take precedence over starter metadata. Search covers the local index, which is a sample of GitHub.
+A fresh installation searches the hosted catalog and 119 starter projects. Locally crawled projects take precedence. The catalog combines public GitHub metadata from multiple crawl dates. Use cases come from project descriptions, topic tags or a documented problem when available. A project's GitHub page has its current license, activity and documentation. Coverage is a sample of GitHub.
 
 ![RepoRadar desktop view with the discovery feed](docs/desktop.jpg)
 
@@ -24,7 +24,9 @@ Open http://127.0.0.1:8123. For development, leave the Python server running and
 
 Import the repository using the branch that contains `vercel.json` and keep Vercel's Root Directory at the repository root. The configured install and build commands run inside `web/`, where the frontend lockfile lives. Vercel serves the search API through a Python Function. The hosted catalog supports keyword search and links to project READMEs on GitHub. Query strings are omitted from public activity statistics.
 
-Run the crawler locally when you want fresh results. Then run `python export_hosted_catalog.py`, commit `crawler/hosted-catalog.jsonl`, and redeploy. The export contains public repository metadata. Crawl checkpoints, model files, and credentials stay in the local workspace.
+The refresh workflow runs every six hours on the default branch. It uses GitHub's built-in workflow token for up to 200 requests per run, caches progress and commits only the merged public catalog when it changes. The repository must allow Actions to write contents. A manual run is available under **Actions > Refresh public catalog**. Vercel builds the compressed search index before bundling the Python function.
+
+For local updates, run `python export_hosted_catalog.py` to merge public metadata with the existing snapshot. Pass `--history PATH` to import a prior public crawler JSONL export. The historical import requires 20 stars, activity within two years, at least 25 description characters and a README of at least 200 characters. Run `python build_catalog.py` to rebuild the hosted index locally. The full README, rejection logs, checkpoints and credentials stay out of the deployment.
 
 ## Grow the index within a request budget
 
@@ -32,9 +34,11 @@ Run the crawler locally when you want fresh results. Then run `python export_hos
 python crawler/crawler.py --dry-run
 python crawler/crawler.py --max-requests 48 --per-field 3
 python crawler/crawler.py --max-requests 160 --loop
+python crawler/crawler.py --continuous --skip-hosted --max-requests 44 --per-field 4
 python crawler/crawler.py --seed "topic:astronomy" --max-requests 8
 ```
 
+- `--continuous` repeats bounded runs with a five-minute pause or the longer GitHub cooldown. Stop it with Ctrl+C. Restart with the same command to resume. `--skip-hosted` avoids fetching READMEs already represented in the published snapshot.
 - Each invocation defaults to 48 application requests total across search pages and README calls. GitHub may also redirect requests. The default turn allows up to three README attempts. The same cap applies across queries that return projects classified in the same field during a rotation. The crawler may stop early when the rotation finishes, GitHub asks it to wait, or a request fails. `--loop` allows more rotations within the same budget.
 - Both Windows launchers now run one scheduler. It locks the data directory, reads previous IDs and canonical names, skips duplicate and low-quality candidates before README retrieval, and retains unprocessed candidates, page cursors and cooldowns in `crawler/data/discovery.sqlite3` (one transaction per checkpoint). It stops on rate limits and observes GitHub's retry time on restart. Old duplicates in rejection logs are ignored. Other rejections expire after 30 days.
 - `crawler/seeds_universal.txt` groups topics by field. Fields with fewer completed turns go first. Existing coverage breaks ties in favor of underrepresented fields. The open search rotates star ranges and creation dates without restricting topic, language, country, or field. Edit the topic file to extend coverage, or supply `--seeds-file` with one plain query per line. A project's primary field is estimated from topics and description.
@@ -53,7 +57,7 @@ python server.py --open
 
 The first vector build downloads a model. Repeat the build to append vectors for newly indexed names. If you replace an existing dataset or change text under the same name, back up and move both `vectors.npy` and `vector_names.jsonl` out of `crawler/data` before rebuilding. Run the build and the server in the same Python environment.
 
-To opt into remote parsing, install `groq` and set `GROQ_API_KEY` in the environment or root `.env`. Longer queries may then be sent to Groq. Successful parses are cached by query and date. Use `--no-llm` to force local rules. The web client requests GitHub avatars and Google Fonts. Saved items, preferences, and recent searches use browser storage. Server query statistics, including recent query strings, are in memory. Keep the server on localhost or provide access control before sharing it.
+To opt into remote parsing, install `groq` and set `GROQ_API_KEY` in the environment or root `.env`. Longer queries may then be sent to Groq. Successful parses are cached by query and date. Use `--no-llm` to force local rules. The web client requests GitHub avatars and serves Public Sans locally. Saved items, preferences, and recent searches use browser storage. Server query statistics, including recent query strings, are in memory. Keep the server on localhost or provide access control before sharing it.
 
 ## API
 

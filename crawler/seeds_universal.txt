@@ -1,4 +1,24 @@
 # Field | GitHub topics. One topic per turn, rotating across restarts.
+Creator tools | instagram-automation social-media-management content-creation newsletter link-in-bio social-media-automation podcasting creator-tools
+Customer support | helpdesk customer-support ticketing-system live-chat chatbot customer-service knowledge-management
+Retail & commerce | e-commerce shopping-cart storefront order-management warehouse-management marketplace payment-gateway
+Public services | civic-tech open-government public-transit voting elections disaster-response humanitarian openstreetmap-data
+Nonprofits | nonprofit donations fundraising volunteering community-management charity
+Travel & hospitality | itinerary trip-planner hotel-management booking-system vacation-rentals hiking
+Farming & nature | precision-agriculture farming plant-identification biodiversity birding forestry permaculture soil
+Legal & compliance | legaltech contracts compliance gdpr privacy-policy legal-document
+Construction | floorplan building-information-modeling bim surveying construction-management interior-design
+Manufacturing | cnc industrial-automation manufacturing supply-chain logistics-management plc
+Sports & outdoors | running cycling workout hiking-trails sports-analytics football swimming training-log
+Families & care | childcare parenting family-tree genealogy pet-care baby-tracker
+Culture & archives | cultural-heritage museum archival digitization digital-preservation library-management
+Personal organization | habit-tracker journaling todo-list personal-dashboard personal-crm reminders pomodoro
+Events & scheduling | appointment-scheduling event-management ticketing scheduling-software calendar-app event-planning
+Transport | automotive electric-vehicles transportation traffic-simulation railway fleet-management bike-sharing
+Retail finance | expense-tracker bookkeeping double-entry-accounting payment-processing receipt-scanner
+Media & entertainment | audiobooks screen-recording subtitle-editor music-streaming video-conferencing-tools live-streaming
+Data exchange | file-sharing file-transfer file-sync backup data-recovery migration
+Independent publishing | blogging static-site-generator headless-cms cms online-publishing portfolio
 AI & ML | machine-learning llm artificial-intelligence speech-recognition computer-vision deep-learning generative-ai nlp text-to-speech ai-agents
 Developer tools | developer-tools code-editor linter testing debugging compiler version-control package-manager programming-languages devtools
 Design | design graphic-design illustration typography prototyping icons animation drawing pixel-art web-design ui-design

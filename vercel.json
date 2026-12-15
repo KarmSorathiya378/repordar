@@ -2,11 +2,11 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "vite",
   "installCommand": "cd web && npm ci --include=dev",
-  "buildCommand": "cd web && npm run build",
+  "buildCommand": "python3 build_catalog.py && npm run build",
   "outputDirectory": "web/dist",
   "functions": {
     "api/catalog.py": {
-      "includeFiles": "crawler/{hosted-catalog.jsonl,seeds_universal.txt}"
+      "includeFiles": "crawler/{catalog-index.json.gz,hosted-catalog.jsonl,seeds_universal.txt}"
     }
   },
   "rewrites": [

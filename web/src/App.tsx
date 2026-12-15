@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import { apiPopular, apiSearch, apiStats, type PopularResponse, type RepoResult, type SearchResponse, type StatsResponse } from './lib/api'
 import { Dialog } from './components/Dialog'
-import { Space } from './components/Space'
+import { TopicRadar } from './components/TopicRadar'
 import { RepoCard } from './components/RepoCard'
 import { RepoDrawer } from './components/RepoDrawer'
 
@@ -17,7 +17,7 @@ const subjects = [
   ['', 'All topics', Boxes], ['AI & ML', 'AI & ML', Brain], ['Developer tools', 'Dev tools', Code2],
   ['Design', 'Design', Palette], ['Productivity', 'Productivity', Zap], ['Games', 'Games', Gamepad2], ['Web', 'Web', Globe],
 ] as const
-const examples = ['Local AI', 'Photo backup', 'Game engine']
+const examples = ['Automate Instagram DMs', 'Back up photos', 'Transcribe audio']
 const defaults = { tab: 'discover', q: '', field: '', language: '', stars: '', after: '', sort: 'rrf', page: '1' }
 type View = typeof defaults
 type Popup = 'topics' | 'filters' | 'help' | 'stats' | 'clear' | 'quick'
@@ -47,6 +47,7 @@ function exportMarkdown(items: RepoResult[], saved: boolean) {
   const body = items.map(item => [
     '## [' + item.full_name + '](https://github.com/' + item.full_name + ')',
     [item.stars.toLocaleString() + ' stars', item.language, item.license].filter(Boolean).join(' · '),
+    item.problem && '**Use case** ' + item.problem.replace(/</g, '&lt;'),
     item.description?.replace(/</g, '&lt;'),
     item.snippet && '> ' + item.snippet.replace(/</g, '&lt;'),
     '`git clone https://github.com/' + item.full_name + '.git`',
@@ -175,14 +176,14 @@ export default function App() {
       ? previous.filter(r => r.full_name !== repo.full_name) : [repo, ...previous])
   }
 
-  const local = saved.filter(r => [r.full_name, r.description, r.language, ...(r.topics || [])]
+  const local = saved.filter(r => [r.full_name, r.problem, r.description, r.language, ...(r.topics || [])]
     .join(' ').toLowerCase().includes(view.q.toLowerCase()))
   const repos = isSaved ? local : response?.results || []
   const total = isSaved ? repos.length : response?.total ?? 0
   const pending = !isSaved && loading
   const failed = !isSaved && error
   const inferred = !pending && response?.query === view.q ? response.understood.filters : undefined
-  const searchTitle = isSaved ? 'Saved repositories' : top ? 'Top starred' : view.q ? 'Search results' : 'Explore repositories'
+  const searchTitle = isSaved ? 'Saved repositories' : top ? 'Top starred' : view.q ? 'Search results' : view.field || 'Discover projects'
 
   return (
     <>
@@ -211,16 +212,16 @@ export default function App() {
       </header>
       <main>
         {!isSaved && !top && <section className={'hero' + (view.q ? ' compact' : '')}>
-          <Space/>
+          <div className="wrap discovery">
           <div className="hero-content">
             {!view.q && <>
-              <h1>Find your <span>next repo.</span></h1>
-              <p>Discover GitHub projects by what you want to build, learn, or solve.</p>
+              <h1>What do you want to solve?</h1>
+              <p>{popular ? <>Search <strong>{popular.total.toLocaleString()}</strong> GitHub projects across <strong>{fields.length}</strong> topics in your own words.</> : 'Find GitHub projects by describing a problem in your own words.'}</p>
             </>}
             <form className="searchbox" role="search" onSubmit={e => { e.preventDefault(); if (input.trim() || view.q) run(input); else inputRef.current?.focus() }}>
               <Search className="magnify" size={23}/>
               <input aria-label="Search repositories" type="text" ref={inputRef} maxLength={500} value={input}
-                onChange={e => setInput(e.target.value)} placeholder="Describe a problem, tool, or idea…" />
+                onChange={e => setInput(e.target.value)} placeholder="Describe a task or paste a GitHub URL" />
               {input || view.q ? <button className="square" type="button" aria-label="Clear search" onClick={() => {
                 if (view.q) run(''); else setInput('')
                 inputRef.current?.focus()
@@ -238,6 +239,8 @@ export default function App() {
                 else run(examples[Math.floor(Math.random()*examples.length)], true)
               }}><Shuffle size={15}/>Surprise me</button>
             </div>}
+          </div>
+          {!view.q && popular && <TopicRadar fields={popular.fields} select={field => navigate({ field }, 'results')}/>}
           </div>
         </section>}
 
@@ -285,13 +288,13 @@ export default function App() {
           </div>}
           {!isSaved && (view.q || filterCount > 0) && <div className="applied">
             {response?.correction && !pending && !failed && <span>Matched “{response.correction}”</span>}
-            {view.q && !pending && !failed && response && <span>{response.elapsed_ms} ms · {response.understood.source === 'llm' ? 'AI' : 'Local'} query parsing</span>}
+            {view.q && !pending && !failed && response && <span>{response.elapsed_ms} ms</span>}
             {[view.language || inferred?.language, (view.stars || inferred?.min_stars) ? (view.stars || inferred?.min_stars) + '+ stars' : '',
               view.after || inferred?.updated_after ? 'Updated since ' + (view.after || inferred?.updated_after) : ''].filter(Boolean).map(label => <span key={label}>{label}</span>)}
             {(filterCount > 0 || view.field) && <button className="link" onClick={() => navigate({ ...defaults, q: view.q, tab: view.tab })}>Reset filters</button>}
           </div>}
 
-          {failed ? <div className="empty" role="alert"><h3>Couldn’t reach the local index</h3><p>Check that the Python search server is running.</p>
+          {failed ? <div className="empty" role="alert"><h3>Couldn’t load projects</h3><p>Check your connection and try again.</p>
             <button className="control" onClick={() => setRetry(n => n+1)}>Try again</button></div>
           : pending ? <div className="repo-grid" role="status" aria-label="Loading repositories">
             {[0,1,2].map(i => <div key={i} className="skeleton"/>)}</div>
@@ -364,9 +367,9 @@ export default function App() {
       {dialog === 'help' && <Dialog title="How RepoRadar works" close={() => setDialog(null)}>
         <p>Describe a task, enter an owner/repo, or paste a GitHub repository URL. Press / or Ctrl/⌘ K for quick search.</p>
         <h3>Where do projects come from?</h3>
-        <p>You're searching a local index. It combines starter metadata with projects from the crawler. The crawler rotates fields and includes searches without a topic.</p>
+        <p>RepoRadar indexes public GitHub projects. The crawler rotates through topics and also looks for projects with no topic tags. Counts reflect the last catalog snapshot.</p>
         <h3>How are results ranked?</h3>
-        <p>Keywords match names, descriptions, topics and available README text. If vectors are installed, rankings also consider similar meanings. Try “pdf parser in Python” or “music 500+ stars”.</p>
+        <p>Search matches related words against project names, use cases, descriptions, topics and available README text. Use cases come from project metadata. Try “pdf parser in Python” or “music 500+ stars”.</p>
         <h3>Where is my data?</h3>
         <p>Bookmarks and recent searches stay in this browser. The server keeps query statistics in memory. Configuring Groq enables remote parsing for longer queries.</p>
         <h3>REST API</h3>

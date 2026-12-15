@@ -22,13 +22,13 @@ def check(browser, url, width):
     }""")
     page.screenshot(path=f"screenshots/home-{width}.png")
     print("Viewport", width, "layout", page.evaluate("""() => Object.fromEntries(
-        ['.hero', '.explorer', 'h1', '.searchbox', '.topics', '.repo', '.repo-foot'].map(sel => {
+        ['.hero', '.radar', 'h1', '.searchbox', '.topics', '.repo', '.repo-foot'].map(sel => {
             const { x, y, width, height } = document.querySelector(sel).getBoundingClientRect()
             return [sel, [x, y, width, height].map(Math.round)]
         }))"""))
     page.get_by_role("button", name="More", exact=True).click()
     page.get_by_role("dialog").get_by_text("Accessibility", exact=False).click()
-    expect(page.locator("article.repo")).to_have_count(2)
+    expect(page.locator('section[aria-label="Accessibility"] article.repo').first).to_be_visible()
     page.get_by_role("button", name="All topics").click()
     expect(page.locator("article.repo")).to_have_count(12)
     page.get_by_role("button", name="Filters", exact=True).click()
