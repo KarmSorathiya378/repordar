@@ -180,7 +180,7 @@ PHRASES = {
     "manychat": "instagram comment dm automation manychat",
     "direct messages": "dm", "direct message": "dm", "private message": "dm",
     "back up": "backup", "without internet": "offline", "without an internet connection": "offline",
-    "without wifi": "offline", "without wi-fi": "offline", "no internet": "offline",
+    "without wifi": "offline", "without wi-fi": "offline", "no internet": "offline", "go offline": "offline",
     "navigate without internet": "offline maps", "scanned documents": "ocr documents",
     "save my photos": "photo backup",
     "remove the background": "background removal", "record my screen": "screen recording",
@@ -196,6 +196,38 @@ PHRASES = {
 }
 PHRASE = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(PHRASES, key=len, reverse=True))) + r")\b")
 FILLER = set("looking something tool tools app apps software project help lets let easily like people someone anyone own use using would could way solution solve problem good get allows able".split())
+
+# Each group must match before the query is expanded. These cues are kept out
+# of the document index so casual phrasing in READMEs doesn't create false tags.
+INTENTS = (
+    (("money|spending|expenses", "where|goes|budget|track|monthly|month"), "budget expense tracker"),
+    (("website|site|server", "down|offline|stops responding|outage|unreachable", "alert|notify|check|monitor"), "uptime monitor"),
+    (("choose|pick|book|schedule|reserve", "time|slot|appointment", "meet|meeting|appointment|call"), "appointment scheduling"),
+    (("send|share|transfer|move", "files?|photos?", "devices|phone|laptop|computer", "without uploading|without the cloud|directly|nearby"), "local file sharing"),
+    (("recorded|recording|audio|speech|voice", "written|text|notes|transcrib\\w*", "meeting|interview|recorded|recording"), "meeting notes transcription"),
+    (("watch|stream|play", "movies|shows|videos", "tv|television|library|home"), "media server"),
+    (("remove|erase|cut out", "background|stuff behind|everything behind", "photo|picture|image|person"), "image background removal"),
+    (("maps?|navigate|directions|get around", "offline|no signal|without internet|without wifi"), "offline maps"),
+    (("search|find", "duplicate|duplicates|copies", "files?|photos?|pictures?"), "duplicate file finder"),
+    (("turn|export|convert|publish|build", "static", "website|site|page|pages"), "static site generator"),
+    (("remember|save|store|keep|organize", "passwords|logins|credentials"), "password manager"),
+    (("follow|read|keep up", "blogs|news|websites", "feeds?|one place|updates"), "rss reader"),
+    (("measure|see|count|track", "visitors|traffic|page views", "website|site|pages"), "web analytics"),
+    (("how long|hours|time spent", "work|projects|tasks|clients", "track|measure|log|record"), "time tracker"),
+    (("read|speak|say", "aloud|out loud", "text|documents|articles|pdf"), "text to speech"),
+)
+INTENT_PATTERNS = tuple(
+    (tuple(re.compile(r"\b(?:" + cue + r")\b") for cue in cues), intent)
+    for cues, intent in INTENTS
+)
+
+
+def task_queries(query):
+    """Yield canonical task phrases while retaining the original query as evidence."""
+    normalized = query.casefold() + "\n" + normalize(query)
+    for cues, intent in INTENT_PATTERNS:
+        if all(pattern.search(normalized) for pattern in cues):
+            yield intent
 
 
 def normalize(text):

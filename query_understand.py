@@ -126,10 +126,16 @@ def _local_parse(query: str) -> dict:
     low = re.sub(r"^https?://github\.com/", "", low).strip("/").removesuffix(".git")
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", low):
         aliases = "|".join(re.escape(name) for name in sorted(_LANG_ALIASES, key=len, reverse=True))
-        lang = re.search(r"(?<![\w./-])(?:language:)?(" + aliases + r")(?![\w./+#-])", low)
-        if lang:
+        for lang in re.finditer(r"(?<![\w./-])(?:language:)?(" + aliases + r")(?![\w./+#-])", low):
+            if lang[0] == "go" and low != "go":
+                # Require a language cue when "go" could be a verb.
+                prefix, suffix = low[:lang.start()], low[lang.end():]
+                if not (re.search(r"\b(?:in|using|with)\s+$", prefix)
+                        or re.match(r"\s+(?:package|library|sdk|framework|module|code)\b", suffix)):
+                    continue
             language = _LANG_ALIASES[lang[1]]
             low = low[:lang.start()] + " " + low[lang.end():]
+            break
         match = re.search(r"\bstars:>=?(\d+)|\b(\d+)\+?\s*stars?\b|\b(popular|most starred|well-known)\b", low)
         if match:
             stars = int(match[1] or match[2] or 500)

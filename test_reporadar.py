@@ -191,6 +191,26 @@ class SearchTests(unittest.TestCase):
             self.assertEqual(engine.search(query)["results"][0]["full_name"], "wrong-nebula/sculta")
         self.assertEqual(engine.search("Forma 3D", language_override="Python")["total"], 0)
 
+    def test_conversational_search_ranks_the_task_and_preserves_filters(self):
+        for name, language, desc in (
+            ("demo/budget", "Python", "A personal budget and expense tracker"),
+            ("demo/metrics", "Go", "See how much money goes into cloud compute every month"),
+            ("demo/uptime", "TypeScript", "Uptime monitor for web services"),
+            ("demo/maps", "C++", "Offline maps and navigation"),
+        ):
+            append(self.path, dict(full_name=name, language=language, stars=500, description=desc))
+        engine = RepoRadarEngine(False, self.path, semantic=False)
+        engine._skip_llm = True
+        for query, expected in (
+            ("I want to see where my money goes every month", "demo/budget"),
+            ("alert me if my website stops responding", "demo/uptime"),
+            ("go offline with maps", "demo/maps"),
+        ):
+            self.assertEqual(engine.search(query)["results"][0]["full_name"], expected)
+        self.assertEqual(parse_query("a web server written in Go", False)["filters"]["language"], "go")
+        self.assertEqual(parse_query("go offline with maps in Python", False)["filters"]["language"], "python")
+        self.assertEqual(engine.search("go offline with maps", language_override="Go")["total"], 0)
+
     def test_task_search_and_catalog_refresh(self):
         source = self.path.with_name("new.jsonl")
         snapshot = self.path.with_name("public.jsonl")

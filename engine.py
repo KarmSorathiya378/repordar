@@ -12,7 +12,7 @@ import threading
 import time
 
 from query_understand import parse_query
-from crawler.purpose import FILLER
+from crawler.purpose import FILLER, task_queries
 from search_core import BM25Index, OUT_FILE, concepts, extract_snippet, highlight
 
 # Historical names for repositories that have moved or been renamed.
@@ -179,8 +179,32 @@ class RepoRadarEngine:
                     target = correction
                     terms = set(concepts(correction))
         if terms:
+            original_scores = dict(self.idx.score_terms(sorted(terms), allowed))
+            expanded_scores = {}
+            matched_terms = terms
+            if not raw and not correction and not alias:
+                for phrase in task_queries(query):
+                    intent_terms = set(concepts(phrase))
+                    matches = self.idx.score_terms(sorted(intent_terms), allowed)
+                    if not matches:
+                        continue
+                    matched_terms |= intent_terms
+                    peak = matches[0][1]
+                    for idx, score in matches:
+                        expanded_scores[idx] = max(expanded_scores.get(idx, 0), score / peak)
+            if expanded_scores:
+                # Use the original wording to break ties, without letting a
+                # rare incidental word outrank the recognized task.
+                original_peak = max(original_scores.values(), default=1)
+                lexical_scores = {
+                    idx: score + 0.12 * original_scores.get(idx, 0) / original_peak
+                    for idx, score in expanded_scores.items()
+                }
+            else:
+                lexical_scores = original_scores
+            terms = matched_terms
             lexical = []
-            for idx, score in self.idx.score_terms(sorted(terms), allowed):
+            for idx, score in lexical_scores.items():
                 doc = self.idx.docs[idx]
                 # A small adoption prior breaks near ties, without excluding small projects.
                 score *= 1 + min(5, math.log10(1 + doc["stars"])) * 0.07
