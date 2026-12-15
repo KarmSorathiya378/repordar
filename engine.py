@@ -15,6 +15,15 @@ from query_understand import parse_query
 from crawler.purpose import FILLER
 from search_core import BM25Index, OUT_FILE, concepts, extract_snippet, highlight
 
+# Start with everyday tasks across different fields. Other projects in each
+# field keep their popularity order, and explicit sorts ignore this selection.
+FEATURED = {name: rank for rank, name in enumerate((
+    "immich-app/immich", "excalidraw/excalidraw", "n8n-io/n8n",
+    "openai/whisper", "actualbudget/actual", "godotengine/godot",
+    "organicmaps/organicmaps", "mealie-recipes/mealie", "brightbeanxyz/brightbean-chat",
+    "localsend/localsend", "paperless-ngx/paperless-ngx", "ankitects/anki",
+))}
+
 
 def rrf_fuse(bm25, sem, k=60):
     merged = {}
@@ -69,7 +78,9 @@ class RepoRadarEngine:
         self.starter_count = sum(bool(d.get("starter")) for d in self.idx.docs)
         self.by_stars = sorted(self.idx.docs, key=lambda d: -d["stars"])
         # A useful starting task for each field, followed by other projects in star order.
-        discover = sorted(self.by_stars, key=lambda d: not d.get("problem"))
+        discover = sorted(self.by_stars, key=lambda d: (
+            FEATURED.get(d["full_name"], len(FEATURED)), not d.get("problem")
+        ))
         self.featured = list(diversify(discover))
         self.label_terms = self.idx.labels
         self.model = None

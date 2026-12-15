@@ -41,7 +41,7 @@ def check(browser, url, width):
     box.press("Enter")
     save = page.get_by_role("button", name="Save godotengine/godot", exact=True)
     save.click()
-    page.get_by_role("button", name="Inspect godotengine/godot").click()
+    page.get_by_role("button", name="Inspect godotengine/godot", exact=True).click()
     expect(page.get_by_role("dialog")).to_contain_text("godotengine/godot")
     page.keyboard.press("Escape")
     page.get_by_role("navigation").get_by_text("Saved", exact=False).click()

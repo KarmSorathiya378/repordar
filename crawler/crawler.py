@@ -46,7 +46,7 @@ def plan(path=DEFAULT_SEEDS):
     if path.resolve() == DEFAULT_SEEDS.resolve():
         fields["Creator tools"].insert(0, 'instagram "comment" "DM" automation in:name,description')
         # Include small projects without a topic or programming language.
-        fields = {OPEN: ["stars:20..250", "stars:251..2000", "stars:>2000", "stars:2..19"], **fields}
+        fields = {OPEN: ["stars:20..250", "stars:251..2000", "stars:>2000", "stars:2..19", "stars:0..1"], **fields}
     return fields
 
 

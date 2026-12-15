@@ -1,5 +1,8 @@
 name: Refresh public catalog
 on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/catalog.yml]
   schedule:
     - cron: '23 */6 * * *'
   workflow_dispatch:
@@ -32,7 +35,10 @@ jobs:
       - name: Verify and publish metadata
         run: |
           python export_hosted_catalog.py
-          git diff --quiet -- crawler/hosted-catalog.jsonl && exit 0
+          if git diff --quiet -- crawler/hosted-catalog.jsonl; then
+            echo "No new public metadata"
+            exit 0
+          fi
           python build_catalog.py
           python -m unittest -q
           git config user.name 'github-actions[bot]'

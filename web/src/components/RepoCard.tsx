@@ -42,7 +42,8 @@ export function RepoCard({ repo, saved, toggle, inspect, topic, rank }: {
           aria-pressed={saved} onClick={toggle}><Bookmark size={19} fill={saved ? 'currentColor' : 'none'}/></button>
       </div>
       {repo.problem && <button className="task" onClick={inspect}>{repo.problem}</button>}
-      <p className="description">{repo.solution || repo.description || repo.snippet || 'Read the project overview on GitHub.'}</p>
+      <p className="description">{(repo.solution || repo.description || repo.snippet || 'Read the project overview on GitHub.')
+        .replace(/^(?:\p{Extended_Pictographic}\uFE0F?\s*)+/u, '')}</p>
       <div className="tags">{tags.slice(0, 3).map(t =>
         <button key={t} onClick={() => topic(t)} title={'Search ' + t}>{t}</button>)}</div>
       {repo.snippet && <details className="proof">
