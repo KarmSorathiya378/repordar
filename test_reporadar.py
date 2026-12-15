@@ -95,6 +95,27 @@ class DiscoveryTests(unittest.TestCase):
         third = self.run_crawl([], seeds, loop=True)
         self.assertEqual(third.client.calls.total(), 0)
 
+    def test_large_duplicate_page_and_resume_next_page(self):
+        seeds = {"Demo": ["topic:music"]}
+        first = self.run_crawl([[project(1)] * 100], seeds, cap=1)
+        self.assertEqual(first.client.calls, {"search": 1, "readme": 1})
+        second = self.run_crawl([], seeds)
+        self.assertEqual(second.client.calls.total(), 0)
+        # Once the duplicate tail is drained, resume at page 2, never page 1.
+        third = self.run_crawl([[project(2)]], seeds)
+        self.assertIn("page=2", third.client.paths[0])
+        self.assertEqual(third.saved.total(), 1)
+
+    def test_checkpoint_keeps_other_fields_and_single_call_budget(self):
+        seeds = {"Music & audio": ["topic:music"], "Games": ["topic:game"]}
+        first = self.run_crawl([[project(1),project(2)]], seeds, budget=1)
+        self.assertEqual(first.client.calls, {"search": 1})
+        second = self.run_crawl([[project(3, "game"), project(4, "game")]], seeds, cap=1)
+        self.assertEqual(second.client.calls, {"readme": 2, "search": 1})
+        third = self.run_crawl([], seeds, cap=1)
+        self.assertEqual(third.client.calls, {"readme": 2})
+        self.assertEqual(len(list(rows(third.output))), 4)
+
     def test_transient_failure_does_not_reject(self):
         seeds = {"custom": ["one query"]}
         with self.assertRaises(Pause):

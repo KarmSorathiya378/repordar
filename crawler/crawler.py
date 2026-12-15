@@ -1,12 +1,13 @@
 """Budgeted GitHub discovery. One writer, resumable pages, fair turns by field."""
 import argparse
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import time
 import urllib.error
 import urllib.parse
@@ -192,10 +193,23 @@ class Discovery:
     def __init__(self, directory, budget=48, gate=True):
         self.output = directory / "repos.jsonl"
         self.rejected = directory / "rejections.jsonl"
-        self.file = directory / "discovery.json"
-        self.state = json.loads(self.file.read_text(encoding="utf-8")) if self.file.exists() else {}
+        self.file = directory / "discovery.sqlite3"
+        self.active = None
+        # Keep each query page separate, so a turn never rewrites all the
+        # other fields' queued metadata. The empty key holds scheduler state.
+        with closing(sqlite3.connect(self.file)) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS progress (seed TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+            self.queries = {seed: json.loads(data) for seed, data in db.execute("SELECT seed, payload FROM progress")}
+            self.state = self.queries.pop("", {})
+            old = directory / "discovery.json"
+            if not self.state and old.is_file():
+                self.state = json.loads(old.read_text(encoding="utf-8"))
+                self.queries = self.state.pop("queries", {})
+                with db:
+                    db.executemany("INSERT OR REPLACE INTO progress VALUES (?, ?)",
+                                   [(seed, json.dumps(entry)) for seed, entry in self.queries.items()]
+                                   + [("", json.dumps(self.state))])
         self.fields = self.state.setdefault("fields", {})
-        self.queries = self.state.setdefault("queries", {})
         self.client = GitHub(self.state, budget)
         self.gate = gate
         self.ids, self.names = set(), set()
@@ -229,9 +243,11 @@ class Discovery:
                                    timestamp=datetime.now(timezone.utc).isoformat()))
 
     def checkpoint(self):
-        temp = self.file.with_suffix(".tmp")
-        temp.write_text(json.dumps(self.state), encoding="utf-8")
-        temp.replace(self.file)
+        updates = [("", json.dumps(self.state))]
+        if self.active:
+            updates.append((self.active, json.dumps(self.queries[self.active])))
+        with closing(sqlite3.connect(self.file)) as db, db:
+            db.executemany("INSERT OR REPLACE INTO progress VALUES (?, ?)", updates)
 
     def choose(self, schedule, excluded):
         # Underserved fields win ties. Continue the rotation across restarts.
@@ -293,6 +309,7 @@ class Discovery:
                 entry["after"] = time.time() + DAY
 
     def turn(self, field, seed, cursor, per_field, quotas):
+        self.active = seed
         entry = self.queries.setdefault(seed, {})
         if not entry.get("pending"):
             self.fetch_page(field, seed, entry)
@@ -305,7 +322,7 @@ class Discovery:
         self.checkpoint()
         attempts = 0
         for repo in entry["pending"][:]:
-            if attempts >= per_field:
+            if attempts >= per_field or self.client.calls.total() >= self.client.budget:
                 break
             if self.known(repo):
                 entry["pending"].remove(repo)
@@ -341,10 +358,6 @@ class Discovery:
                 self.turn(*choice, per_field, quotas)
                 visited.add(choice[0])
                 self.checkpoint()
-        except Pause as e:
-            print(e)
-            if self.client.calls.total() < self.client.budget:
-                raise
         finally:
             self.checkpoint()
             print(f"{dict(self.client.calls)} calls, {self.saved.total()} saved across {len(self.saved)} fields")
@@ -373,8 +386,8 @@ def main():
     with single_writer(DATA_DIR):
         try:
             Discovery(DATA_DIR, args.max_requests, args.gate).run(schedule, args.per_field, args.loop)
-        except Pause:
-            raise SystemExit(1)
+        except Pause as e:
+            raise SystemExit(str(e)) from e
 
 
 if __name__ == "__main__":

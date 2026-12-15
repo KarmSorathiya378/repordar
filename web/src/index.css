@@ -255,7 +255,8 @@ progress { height: 8px; width: 100%; accent-color: var(--accent) }
   .hero p { font-size: 15px }
   .topics { flex-wrap: nowrap; overflow-x: auto; padding: 4px 3px; margin: 14px -3px 17px; scrollbar-width: thin }
   .topics button { flex-shrink: 0 }
-  .topics button:last-child { position: sticky; right: 0; box-shadow: -6px 0 8px var(--bg) }
+  .topics { flex-wrap: wrap; overflow: visible }
+  .topics button:nth-child(n+6):not(:last-child):not([aria-pressed=true]) { display: none }
   .shortcut { display: none }
 }
 @media (max-width: 780px) {
@@ -276,6 +277,7 @@ progress { height: 8px; width: 100%; accent-color: var(--accent) }
   .repo-grid { gap: 14px }
   .repo-foot { gap: 9px }
   .repo-foot a { margin-left: -6px }
+  .topics button:nth-child(n+4):not(:last-child):not([aria-pressed=true]) { display: none }
   .examples { font-size: 12px; gap: 6px }
   .examples button { padding: 6px 10px }
   .actions input { max-width: 42vw }
@@ -302,6 +304,9 @@ progress { height: 8px; width: 100%; accent-color: var(--accent) }
 }
 @media (max-width: 510px) {
   .wrap { width: calc(100% - 32px) }
+  .topics button:nth-child(n+3):not(:last-child):not([aria-pressed=true]),
+  .topics:has(button:nth-child(n+3)[aria-pressed=true]) button:nth-child(2) { display: none }
+  .topics button { flex-shrink: 1 }
   .hero { padding: 43px 16px 44px }
   .hero h1 { font-size: clamp(30px,7.8vw,40px) }
   .hero p { width: 80%; max-width: 295px; font-size: 13px; margin-bottom: 24px }
@@ -329,6 +334,7 @@ progress { height: 8px; width: 100%; accent-color: var(--accent) }
   .actions button.control { padding-inline: 9px }
   .searchbox .magnify { display: none }
   .hero p { width: 70% }
+  .topics button { gap: 5px; padding-inline: 8px; font-size: 12px }
   .repo-foot { gap: 7px }
 }
 @media (prefers-reduced-motion: reduce) {
