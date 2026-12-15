@@ -34,6 +34,8 @@ _engine = None
 
 
 class Handler(BaseHTTPRequestHandler):
+    expose_query_log = True
+
     def log_message(self, *args):
         pass
 
@@ -55,8 +57,8 @@ class Handler(BaseHTTPRequestHandler):
             with eng.lock:
                 stats = dict(repos=eng.idx.N, uptime_sec=round(time.time()-eng.start_time),
                              total_queries=eng.query_counter.total(), unique_queries=len(eng.query_counter),
-                             top_queries=[dict(q=q, count=c) for q,c in eng.query_counter.most_common(15)],
-                             recent=list(eng.query_log))
+                             top_queries=[dict(q=q, count=c) for q,c in eng.query_counter.most_common(15)] if self.expose_query_log else [],
+                             recent=list(eng.query_log) if self.expose_query_log else [])
             return self._json(stats)
         if path == "/api/popular":
             return self._json(dict(total=eng.idx.N, starter=eng.starter_count, semantic=eng.model is not None,

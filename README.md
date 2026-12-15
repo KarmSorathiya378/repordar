@@ -20,6 +20,12 @@ python server.py --open
 
 Open http://127.0.0.1:8123. For development, leave the Python server running and use `npm run dev` in another terminal. The Vite proxy forwards API requests to port 8123. To use the command line, run `python search.py "offline maps"`.
 
+## Deploy to Vercel
+
+Import the repository using the branch that contains `vercel.json` and keep the project root at the repository root. Vercel builds the React site and serves the search API through a Python Function. The hosted catalog supports keyword search and links to project READMEs on GitHub. Query strings are omitted from public activity statistics.
+
+Run the crawler locally when you want fresh results. Then run `python export_hosted_catalog.py`, commit `crawler/hosted-catalog.jsonl`, and redeploy. The export contains public repository metadata. Crawl checkpoints, model files, and credentials stay in the local workspace.
+
 ## Grow the index within a request budget
 
 ```sh
