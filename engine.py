@@ -15,6 +15,9 @@ from query_understand import parse_query
 from crawler.purpose import FILLER
 from search_core import BM25Index, OUT_FILE, concepts, extract_snippet, highlight
 
+# Historical names for repositories that have moved or been renamed.
+REPO_ALIASES = {"wrong-nebula/forma": "wrong-nebula/sculta", "forma 3d": "wrong-nebula/sculta"}
+
 # Start with everyday tasks across different fields. Other projects in each
 # field keep their popularity order, and explicit sorts ignore this selection.
 FEATURED = {name: rank for rank, name in enumerate((
@@ -157,6 +160,10 @@ class RepoRadarEngine:
         if not raw:
             terms = terms - FILLER or terms
         target = re.sub(r"^https?://github\.com/", "", query.casefold()).rstrip("/").removesuffix(".git")
+        alias = REPO_ALIASES.get(target)
+        if alias and alias in self.idx.docs_by_name:
+            target = alias
+            terms = set(concepts(alias.rsplit("/", 1)[-1]))
         scores = {}
         correction = None
         # Only suggest close spellings for a single unknown token. Never silently

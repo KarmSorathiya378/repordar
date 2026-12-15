@@ -12,6 +12,7 @@ import { RepoDrawer } from './components/RepoDrawer'
 
 const pageSize = 12
 const source = 'https://github.com/KarmSorathiya378/repordar'
+const reportSearch = source + '/issues/new?template=search-feedback.yml'
 const tabs = [['discover', 'Discover', Compass], ['top', 'Top starred', Trophy], ['saved', 'Saved', Bookmark]] as const
 const subjects = [
   ['', 'All topics', Boxes], ['AI & ML', 'AI & ML', Brain], ['Developer tools', 'Dev tools', Code2],
@@ -292,6 +293,8 @@ export default function App() {
             {[view.language || inferred?.language, (view.stars || inferred?.min_stars) ? (view.stars || inferred?.min_stars) + '+ stars' : '',
               view.after || inferred?.updated_after ? 'Updated since ' + (view.after || inferred?.updated_after) : ''].filter(Boolean).map(label => <span key={label}>{label}</span>)}
             {(filterCount > 0 || view.field) && <button className="link" onClick={() => navigate({ ...defaults, q: view.q, tab: view.tab })}>Reset filters</button>}
+            {view.q && !pending && !failed && repos.length > 0 &&
+              <a className="link" href={reportSearch} target="_blank" rel="noreferrer">Report search results ↗</a>}
           </div>}
 
           {failed ? <div className="empty" role="alert"><h3>Couldn’t load projects</h3><p>Check your connection and try again.</p>
@@ -301,6 +304,7 @@ export default function App() {
           : !repos.length ? <div className="empty">
             <Sparkles/><h3>{isSaved && !saved.length ? 'Your collection starts here' : 'No matching projects'}</h3>
             <p>{isSaved && !saved.length ? 'Use the bookmark on any repository to save it here.' : 'Try a different phrase or clear your filters.'}</p>
+            {!isSaved && <p><a className="link" href={reportSearch} target="_blank" rel="noreferrer">Report a missing project ↗</a></p>}
             <button className="control" onClick={() => navigate({ ...defaults, tab: isSaved && saved.length ? 'saved' : 'discover' }, 'top')}>
               {isSaved && saved.length ? 'Show all saved' : 'Explore repositories'}</button>
           </div>
@@ -319,6 +323,7 @@ export default function App() {
       <footer className="wrap">
         <button onClick={() => setDialog('stats')}><Activity size={16}/>{popular ? popular.total.toLocaleString() + ' projects across ' + fields.length + ' fields' : 'Index activity'}</button>
         <button onClick={() => setDialog('help')}>How it works & API</button>
+        <a href={reportSearch} target="_blank" rel="noreferrer">Search feedback ↗</a>
         <a href={source} target="_blank" rel="noreferrer">Source code ↗</a>
       </footer>
 

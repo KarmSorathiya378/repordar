@@ -182,6 +182,15 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(result[0]["full_name"], "b")
         self.assertAlmostEqual(result[0]["rrf"], 1/61 + 1/62)
 
+    def test_renamed_repository_lookup(self):
+        append(self.path, dict(full_name="wrong-nebula/sculta", language="Rust",
+                               stars=100, description="3D modeling engine"))
+        engine = RepoRadarEngine(False, self.path, semantic=False)
+        engine._skip_llm = True
+        for query in ("sculta", "Forma 3D", "https://github.com/wrong-nebula/forma.git"):
+            self.assertEqual(engine.search(query)["results"][0]["full_name"], "wrong-nebula/sculta")
+        self.assertEqual(engine.search("Forma 3D", language_override="Python")["total"], 0)
+
     def test_task_search_and_catalog_refresh(self):
         source = self.path.with_name("new.jsonl")
         snapshot = self.path.with_name("public.jsonl")

@@ -37,6 +37,11 @@ def check(browser, url, width):
     expect(page.locator("article.repo .language").first).to_have_text("Python")
     page.get_by_role("button", name="Reset filters").click()
     box = page.get_by_role("textbox", name="Search repositories")
+    box.fill("zzqjwmxvkf")
+    box.press("Enter")
+    expect(page.get_by_role("heading", name="No matching projects")).to_be_visible()
+    expect(page.get_by_role("link", name="Report a missing project")).to_have_attribute(
+        "href", "https://github.com/KarmSorathiya378/repordar/issues/new?template=search-feedback.yml")
     box.fill("godot")
     box.press("Enter")
     save = page.get_by_role("button", name="Save godotengine/godot", exact=True)

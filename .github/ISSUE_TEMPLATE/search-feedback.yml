@@ -1,0 +1,26 @@
+name: Search feedback
+description: Suggest a missing project or report unexpected search results.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. Share only details you are comfortable posting on GitHub.
+  - type: input
+    id: query
+    attributes:
+      label: What did you search for?
+      description: Include any filters that affected the results.
+    validations:
+      required: true
+  - type: input
+    id: repo
+    attributes:
+      label: Expected GitHub repository URL
+      description: Optional. Share the link if you already know the project.
+  - type: textarea
+    id: expected
+    attributes:
+      label: What were you trying to find?
+      description: Tell us what you expected and what appeared instead.
+    validations:
+      required: true
