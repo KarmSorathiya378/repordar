@@ -4,6 +4,10 @@ Search GitHub projects by name, topic, or the problem you want to solve. RepoRad
 
 A fresh installation includes 119 starter projects across 33 fields. The starter file contains public GitHub metadata collected on 15 December 2026, with some descriptions and topic labels edited for clarity. Counts reflect the snapshot. Starter entries link to their README on GitHub. Crawled entries include local README text and take precedence over starter metadata. Search covers the local index, which is a sample of GitHub.
 
+![RepoRadar desktop view with the discovery feed](docs/desktop.jpg)
+
+[See the mobile layout](docs/mobile.jpg)
+
 ## Start the site
 
 Use Python 3.11+ and Node 22.12+ (Node 24 recommended). No GitHub token, model download, or Python package installation is required for keyword search. On Windows, run `start.bat`. On other systems, run these commands from the project root.
