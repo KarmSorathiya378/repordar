@@ -15,7 +15,7 @@ export default defineConfig({
   server: {
     proxy: {
       // In dev, forward API calls to the running Python server
-      '/api': 'http://localhost:8123',
+      '/api': 'http://127.0.0.1:8123',
     },
   },
 })

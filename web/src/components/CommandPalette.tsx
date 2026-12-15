@@ -1,5 +1,5 @@
 ﻿import { useState, useEffect, useRef } from 'react'
-import { Search, Radar, ArrowRight, X, Sparkles, Code2, Terminal, ExternalLink } from 'lucide-react'
+import { Search, ArrowRight, X, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 

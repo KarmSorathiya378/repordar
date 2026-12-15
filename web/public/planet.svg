@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 230">
+ <defs>
+  <radialGradient id="sphere" cx=".8" cy=".13" r=".89">
+   <stop stop-color="#f9dafa"/><stop offset=".22" stop-color="#c19afa"/><stop offset=".51" stop-color="#835be1"/>
+   <stop offset=".77" stop-color="#4931a4"/><stop offset=".94" stop-color="#231961"/><stop offset="1" stop-color="#6e5ddc"/>
+  </radialGradient>
+  <linearGradient id="orbit" x2="1" y2="0">
+   <stop stop-color="#7264ec"/><stop offset=".38" stop-color="#b498ff"/><stop offset=".8" stop-color="#f2daff"/><stop offset="1" stop-color="#ac78ff"/>
+  </linearGradient>
+  <clipPath id="mask"><circle r="73"/></clipPath>
+  <g id="rings" fill="none" stroke="url(#orbit)">
+   <ellipse rx="96" ry="21" stroke-width="3"/><ellipse rx="107" ry="24" stroke-width="6"/>
+   <ellipse rx="116" ry="28" stroke-width="1.5"/><ellipse rx="123" ry="30" stroke-width=".8"/>
+  </g>
+  <clipPath id="half"><rect x="-140" y="0" width="280" height="50"/></clipPath>
+ </defs>
+ <g transform="translate(140 115) rotate(-24)">
+  <use href="#rings"/><circle r="73" fill="url(#sphere)"/>
+  <g clip-path="url(#mask)" fill="none">
+   <path d="M-80-48Q-22-10 75-46M-72-15Q5 28 78-10M-70 34Q8 80 80 28" stroke="#d3b2ff" stroke-width="10" opacity=".19"/>
+   <path d="M-83-40Q-14 1 79-34M-62-65Q3-33 65-57M-80 8Q-5 49 80 6" stroke="#ffe6ff" opacity=".24" stroke-width="3"/>
+   <path d="M-80-28Q-17 9 80-26M-90 41Q-29 87 90 38" stroke="#402687" stroke-width="6" opacity=".24"/>
+   <ellipse cy="9" rx="108" ry="26" stroke="#24104e" opacity=".46" stroke-width="8"/>
+  </g>
+  <use href="#rings" clip-path="url(#half)"/>
+ </g>
+</svg>

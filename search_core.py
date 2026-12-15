@@ -15,7 +15,8 @@ import math
 import re
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
+from crawler.fields import classify
 from pathlib import Path
 
 DATA_DIR = Path(__file__).parent / "crawler" / "data"
@@ -28,7 +29,44 @@ or that the their them then there these they this to was we what when where
 which who why will with you your not can do did does done i me my
 """.split())
 
-TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_\-+.#]*")
+TOKEN_RE = re.compile(r"[^\W_]+(?:\.[^\W_]+)*(?:\+\+|#)?")
+STARTER = Path(__file__).parent / "crawler" / "starter.json"
+
+
+def records(path=OUT_FILE, include_starter=True):
+    """Crawled records take precedence over the bundled metadata snapshot."""
+    seen_names, seen_ids = set(), set()
+
+    def read():
+        if path.is_file():
+            with path.open(encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    try:
+                        yield json.loads(line)
+                    except ValueError:
+                        continue
+        if include_starter:
+            for item in json.loads(STARTER.read_text(encoding="utf-8")):
+                yield dict(item, starter=True)
+
+    for rec in read():
+        if not isinstance(rec, dict):
+            continue
+        name = str(rec.get("full_name") or "").strip()
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", name):
+            continue
+        rid = str(rec.get("id") or "")
+        if name.casefold() in seen_names or (rid and rid in seen_ids):
+            continue
+        seen_names.add(name.casefold())
+        if rid:
+            seen_ids.add(rid)
+        rec["full_name"] = name
+        rec["field"] = classify(rec)
+        for key in ("stars", "forks"):
+            rec[key] = rec.get(key) or 0
+        rec["topics"] = rec.get("topics") or []
+        yield rec
 
 
 def tokenize(text: str) -> list[str]:
@@ -36,7 +74,7 @@ def tokenize(text: str) -> list[str]:
     toks = []
     for m in TOKEN_RE.finditer((text or "").lower()):
         t = m.group(0)
-        if t in STOPWORDS or len(t) < 2:
+        if t in STOPWORDS:
             continue
         toks.append(t)
     return toks
@@ -53,7 +91,7 @@ class BM25Index:
         self.doc_len: list[int] = []        # token counts
         self.avgdl = 0.0
         self.df: dict[str, int] = defaultdict(int)   # doc freq per term
-        self.tf: list[dict[str, int]] = []           # term freq per doc
+        self.postings = defaultdict(list)
         self.N = 0
 
     def _build_text(self, rec: dict) -> str:
@@ -67,49 +105,45 @@ class BM25Index:
             parts.append(" ".join(rec["topics"]))
         if rec.get("language"):
             parts.append(rec["language"])
+        parts.append(rec["field"])
         if rec.get("readme"):
             parts.append(rec["readme"])
         return "\n".join(parts)
 
-    def load(self, path: Path = OUT_FILE, max_repos: int | None = None) -> int:
-        self.docs, self.doc_text = [], []
-        with open(path, encoding="utf-8", errors="replace") as f:
-            for i, line in enumerate(f):
-                if not line.strip():
-                    continue
-                try:
-                    rec = json.loads(line)
-                except Exception:
-                    continue
-                self.docs.append(rec)
-                self.doc_text.append(self._build_text(rec))
-                if max_repos and len(self.docs) >= max_repos:
-                    break
+    def load(self, path: Path = OUT_FILE, max_repos: int | None = None, include_starter=None) -> int:
+        if include_starter is None:
+            include_starter = path == OUT_FILE
+        self.docs, self.doc_text, self.doc_len = [], [], []
+        self.df.clear()
+        self.postings.clear()
+        self.docs_by_name = {}
+        for rec in records(path, include_starter):
+            idx = len(self.docs)
+            self.docs.append(rec)
+            self.docs_by_name[rec["full_name"]] = rec
+            text = self._build_text(rec)
+            self.doc_text.append(text)
+            counts = Counter(tokenize(text))
+            self.doc_len.append(counts.total())
+            # Weight title, description and topic hits above incidental README hits.
+            counts.update(tokenize(rec["full_name"]) * 3)
+            counts.update(tokenize(" ".join(rec["topics"])) * 2)
+            counts.update(tokenize(rec.get("description") or ""))
+            for term, freq in counts.items():
+                self.df[term] += 1
+                self.postings[term].append((idx, freq))
+            if max_repos and len(self.docs) >= max_repos:
+                break
         self.N = len(self.docs)
-        self._index()
+        self.avgdl = sum(self.doc_len) / max(self.N, 1) or 1.0
         return self.N
-
-    def _index(self):
-        """Build term-frequency and document-frequency tables."""
-        self.tf = [defaultdict(int) for _ in range(self.N)]
-        total_len = 0
-        for i, text in enumerate(self.doc_text):
-            toks = tokenize(text)
-            self.doc_len.append(len(toks))
-            total_len += len(toks)
-            for t in set(toks):
-                self.df[t] += 1
-            for t in toks:
-                self.tf[i][t] += 1
-        self.avgdl = total_len / self.N if self.N else 0.0
-        self._doc_len = self.doc_len  # alias
 
     def _idf(self, term: str) -> float:
         df = self.df.get(term, 0)
         return math.log(1 + (self.N - df + 0.5) / (df + 0.5))
 
-    def score_terms(self, terms: list[str]) -> list[tuple[float, int]]:
-        """Return list of (score, doc_idx) for docs matching any term."""
+    def score_terms(self, terms: list[str]) -> list[tuple[int, float]]:
+        """Return list of (doc_idx, score) for docs matching any term."""
         accum: dict[int, float] = defaultdict(float)
         for term in terms:
             idf = self._idf(term)
@@ -121,48 +155,38 @@ class BM25Index:
         return sorted(accum.items(), key=lambda kv: -kv[1])
 
     def tf_entries(self, term):
-        """Yield (doc_idx, term_count) for docs containing term — from df/dump or full scan."""
-        # Simple full scan: fine for tens of thousands of docs in memory.
-        for i in range(self.N):
-            c = self.tf[i].get(term)
-            if c:
-                yield i, c
+        return self.postings.get(term, ())
 
 
 def extract_snippet(text: str, terms: set[str], span: int = 160) -> str:
-    """Find a window of text dense with matched terms."""
-    tokens = [(t, pos) for pos, t in enumerate(TOKEN_RE.findall(text.lower()))]
-    if not tokens:
+    """Use character offsets. Prefer windows covering distinct query words."""
+    hits = [m for m in TOKEN_RE.finditer(text) if m.group().casefold() in terms]
+    if not hits:
         return ""
-    # score token positions by how many query terms nearby
-    best, best_score = 0, -1
-    for pos in range(len(tokens)):
-        score = 0
-        for j in range(max(0, pos - 25), min(len(tokens), pos + 25)):
-            if tokens[j][0] in terms:
-                score += 1
-        if score > best_score:
-            best_score, best = score, pos
-    if best_score <= 0:
-        return ""
-    start_char = tokens[best][1]
-    # find char span
-    chars = text.lower()
-    seg = chars[max(0, start_char - span // 2): start_char + span]
-    return "…" + seg + "…"
+    left, best, start = 0, (0, 0), 0
+    counts = Counter()
+    for right, hit in enumerate(hits):
+        counts[hit.group().casefold()] += 1
+        while left < right and hit.end() - hits[left].start() > span:
+            key = hits[left].group().casefold()
+            counts[key] -= 1
+            if not counts[key]:
+                del counts[key]
+            left += 1
+        score = (len(counts), right - left + 1)
+        if score > best:
+            best = score
+            start = max(0, (hits[left].start() + hit.end() - span) // 2)
+    start = min(start, max(0, len(text)-span))
+    stop = start + span
+    return ("…" if start else "") + text[start:stop] + ("…" if stop < len(text) else "")
 
 
 def highlight(text: str, terms: set[str]) -> str:
-    """Wrap matched terms in **bold** for the snippet preview."""
-    # Rebuild snippet then highlight
-    def repl(m):
-        if m.group(0) in terms or m.group(0).rstrip("s#+.·") in terms:
-            return f"**{m.group(0)}**"
-        return m.group(0)
-    return re.sub(TOKEN_RE, repl, text)
+    return TOKEN_RE.sub(lambda m: f"**{m[0]}**" if m[0].casefold() in terms else m[0], text)
 
 
-def search(query: str, index: BM25, limit: int = 10, min_stars: int = 0) -> list[dict]:
+def search(query: str, index: BM25Index, limit: int = 10, min_stars: int = 0) -> list[dict]:
     terms = set(tokenize(query))
     if not terms:
         return []

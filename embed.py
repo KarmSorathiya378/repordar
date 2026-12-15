@@ -38,17 +38,8 @@ BATCH = 64  # embedding batch size
 
 
 def load_repos() -> list[dict]:
-    repos = []
-    if not REPOS_FILE.exists():
-        return repos
-    with open(REPOS_FILE, encoding="utf-8") as f:
-        for line in f:
-            if line.strip():
-                try:
-                    repos.append(json.loads(line))
-                except Exception:
-                    continue
-    return repos
+    from search_core import records
+    return list(records(REPOS_FILE))
 
 
 def repo_text(rec: dict) -> str:
@@ -67,6 +58,7 @@ def repo_text(rec: dict) -> str:
 def build(max_repos: int | None = None) -> int:
     from fastembed import TextEmbedding
 
+    DATA_DIR.mkdir(exist_ok=True)
     all_repos = load_repos()
     if max_repos:
         all_repos = all_repos[:max_repos]

@@ -1,4 +1,4 @@
-﻿import { Filter, SlidersHorizontal, ArrowUpDown, Star, Code2, Download, Copy, Check, RotateCcw } from 'lucide-react'
+﻿import { SlidersHorizontal, Download, Check, RotateCcw } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useState } from 'react'
