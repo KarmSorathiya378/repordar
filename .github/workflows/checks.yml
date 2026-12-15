@@ -7,21 +7,40 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '24'
       - run: python -m unittest -v
       - run: python crawler/crawler.py --dry-run
       - run: npm ci --prefix web
+      - run: npm audit --prefix web --audit-level=critical
       - run: npm run build
       - run: npm run lint
       - run: python -m pip install playwright && python -m playwright install chromium
       - run: python smoke_web.py
-      - uses: actions/upload-artifact@v4
+      - name: Review starter catalog thumbnails
+        if: always()
+        run: |
+          python -m pip install pillow
+          python - <<'PY'
+          import base64, io, glob
+          from PIL import Image
+          for path in glob.glob("screenshots/home-*.png"):
+              with Image.open(path) as img:
+                  img.thumbnail((1100, 820))
+                  data = io.BytesIO()
+                  img.convert("RGB").save(data, format="JPEG", quality=75)
+                  print("::group::" + path)
+                  encoded = base64.b64encode(data.getvalue()).decode()
+                  for i in range(0, len(encoded), 4000):
+                      print("THUMBNAIL " + encoded[i:i+4000])
+                  print("::endgroup::")
+          PY
+      - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: reporadar-screenshots

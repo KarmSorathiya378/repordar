@@ -1,5 +1,5 @@
 ﻿import { useState } from 'react'
-import { X, Star, ExternalLink, Trash2, Download, Copy, Check, Terminal, BookMarked } from 'lucide-react'
+import { X, Star, ExternalLink, Trash2, Download, Copy, Check, BookMarked } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import type { RepoResult } from '@/lib/api'

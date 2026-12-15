@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Activity, ArrowDownWideNarrow, ArrowRight, Bookmark, Boxes, Brain, Check, ChevronDown,
-  ChevronLeft, ChevronRight, CircleHelp, Code2, Compass, Gamepad2, Globe, LayoutGrid,
+  ChevronLeft, ChevronRight, CircleHelp, Code2, Compass, Download, Gamepad2, Globe, LayoutGrid,
   List, Loader2, Moon, Palette, Search, Shuffle, SlidersHorizontal, Sparkles, Sun, Trophy, X, Zap,
 } from 'lucide-react'
 import { apiPopular, apiSearch, apiStats, type PopularResponse, type RepoResult, type SearchResponse, type StatsResponse } from './lib/api'
@@ -40,6 +40,22 @@ function read<T,>(key: string, fallback: T): T {
 
 function write(key: string, value: string) {
   try { localStorage.setItem(key, value) } catch { /* Keep session state in private browsing. */ }
+}
+
+function exportMarkdown(items: RepoResult[], saved: boolean) {
+  const title = saved ? 'Saved repositories' : 'Repository results'
+  const body = items.map(item => [
+    '## [' + item.full_name + '](https://github.com/' + item.full_name + ')',
+    [item.stars.toLocaleString() + ' stars', item.language, item.license].filter(Boolean).join(' · '),
+    item.description?.replace(/</g, '&lt;'),
+    item.snippet && '> ' + item.snippet.replace(/</g, '&lt;'),
+    '`git clone https://github.com/' + item.full_name + '.git`',
+  ].filter(Boolean).join('\n\n')).join('\n\n')
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob(['# RepoRadar · ' + title + '\n\n' + body], { type: 'text/markdown' }))
+  link.download = saved ? 'reporadar-saved.md' : 'reporadar-results.md'
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000)
 }
 
 export default function App() {
@@ -233,7 +249,7 @@ export default function App() {
             </div>
             <div className="actions">
               {isSaved ? <>
-                <form onSubmit={e => { e.preventDefault(); navigate({ q: input.trim() }) }}>
+                <form className="find-saved" onSubmit={e => { e.preventDefault(); navigate({ q: input.trim() }) }}>
                   <input className="control" type="search" aria-label="Find saved projects" placeholder="Find saved projects" value={input}
                     onChange={e => { setInput(e.target.value); if (!e.target.value) navigate({ q: '' }) }}/>
                 </form>
@@ -251,6 +267,9 @@ export default function App() {
                   </select><ChevronDown size={14}/>
                 </label>}
               </>}
+              {(view.q || isSaved) && !pending && !failed && repos.length > 0 &&
+                <button className="control export" title="Export displayed projects as Markdown" aria-label="Export displayed projects as Markdown"
+                  onClick={() => exportMarkdown(repos, isSaved)}><Download size={16}/></button>}
               <div className="layout">
                 <button className="square" aria-label="Grid view" aria-pressed={!list} onClick={() => setList(false)}><LayoutGrid size={16}/></button>
                 <button className="square" aria-label="List view" aria-pressed={list} onClick={() => setList(true)}><List size={18}/></button>
@@ -319,7 +338,7 @@ export default function App() {
       </Dialog>}
       {dialog === 'filters' && <Dialog title="Filter repositories" close={() => setDialog(null)}>
         <form className="filter-form" onSubmit={e => { e.preventDefault(); navigate({ language: draft.language, stars: draft.stars, after: draft.after }) }}>
-          <label>Language<select className="control" value={draft.language} onChange={e => setDraft({...draft, language:e.target.value})}>
+          <label>Language<select aria-label="Language" className="control" value={draft.language} onChange={e => setDraft({...draft, language:e.target.value})}>
             <option value="">Any language</option>
             {popular?.languages.map(l => <option key={l.language} value={l.language}>{l.language} ({l.count})</option>)}
           </select></label>

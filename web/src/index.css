@@ -333,3 +333,11 @@ progress { height: 8px; width: 100%; accent-color: var(--accent) }
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important }
   button:hover, button:active, .repo:hover, .repo:focus-within { transform: none !important }
 }
+
+.find-saved { min-width: 0 }
+.find-saved input { min-width: 0 }
+.export { padding-inline: 10px }
+@media (max-width: 380px) {
+  .catalog .actions { flex-wrap: wrap }
+  .find-saved { flex-basis: 100% }
+}
