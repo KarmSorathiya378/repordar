@@ -200,6 +200,8 @@ FILLER = set("looking something tool tools app apps software project help lets l
 # Each group must match before the query is expanded. These cues are kept out
 # of the document index so casual phrasing in READMEs doesn't create false tags.
 INTENTS = (
+    (("skydive", "openai|chatgpt|alternative|clone|copy|open source|open-source"), "skydive voice desktop"),
+    (("control|operate|click|automate", "computer|desktop|mac|windows|screen", "voice|spoken|talk"), "voice desktop control"),
     (("money|spending|expenses", "where|goes|budget|track|monthly|month"), "budget expense tracker"),
     (("website|site|server", "down|offline|stops responding|outage|unreachable", "alert|notify|check|monitor"), "uptime monitor"),
     (("choose|pick|book|schedule|reserve", "time|slot|appointment", "meet|meeting|appointment|call"), "appointment scheduling"),
