@@ -217,7 +217,7 @@ export default function App() {
           <div className="hero-content">
             {!view.q && <>
               <h1>What do you want to solve?</h1>
-              <p>{popular ? <>Search <strong>{popular.total.toLocaleString()}</strong> GitHub projects across <strong>{fields.length}</strong> topics in your own words.</> : 'Find GitHub projects by describing a problem in your own words.'}</p>
+              <p>Find GitHub projects by describing a problem in your own words.</p>
             </>}
             <form className="searchbox" role="search" onSubmit={e => { e.preventDefault(); if (input.trim() || view.q) run(input); else inputRef.current?.focus() }}>
               <Search className="magnify" size={23}/>
@@ -249,7 +249,8 @@ export default function App() {
           <div className="catalog-head">
             <div className="title-line">
               <h2>{searchTitle}</h2>
-              {!pending && !failed && <span className="count" aria-live="polite">{total.toLocaleString()}</span>}
+              {!pending && !failed && (view.q || view.field || filterCount > 0 || isSaved) &&
+                <span className="count" aria-live="polite">{total.toLocaleString()}</span>}
             </div>
             <div className="actions">
               {isSaved ? <>
@@ -321,7 +322,7 @@ export default function App() {
         </section>
       </main>
       <footer className="wrap">
-        <button onClick={() => setDialog('stats')}><Activity size={16}/>{popular ? popular.total.toLocaleString() + ' projects across ' + fields.length + ' fields' : 'Index activity'}</button>
+        <button onClick={() => setDialog('stats')}><Activity size={16}/>Index activity</button>
         <button onClick={() => setDialog('help')}>How it works & API</button>
         <a href={reportSearch} target="_blank" rel="noreferrer">Search feedback ↗</a>
         <a href={source} target="_blank" rel="noreferrer">Source code ↗</a>
@@ -362,8 +363,6 @@ export default function App() {
           <button className="primary" onClick={() => { setSaved([]); setDialog(null) }}>Remove all</button></div>
       </Dialog>}
       {dialog === 'stats' && <Dialog title="Index activity" close={() => setDialog(null)}>
-        <h3>{popular?.total.toLocaleString() ?? '—'} indexed repositories</h3>
-        <p>{popular && (popular.total-popular.starter).toLocaleString()} crawled · {popular?.starter} starter projects · {fields.length} fields</p>
         <p>{popular?.semantic ? 'Semantic and keyword search' : 'Keyword search'}{stats && ' · ' + stats.total_queries + ' searches · ' + stats.unique_queries + ' unique · ' + Math.floor(stats.uptime_sec/60) + ' min online'}</p>
         {popular?.languages.slice(0,8).map(lang => <div className="bar" key={lang.language}>
           <span>{lang.language}</span><progress max="100" value={lang.pct}/><span>{lang.count}</span></div>)}
