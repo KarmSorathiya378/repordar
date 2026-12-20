@@ -61,7 +61,7 @@ nav button { position: relative; gap: 8px; height: 100%; color: var(--muted); pa
 nav button[aria-current], nav button:hover { color: var(--accent) }
 nav button:after { content: ""; position: absolute; bottom: -1px; height: 1px; left: 12px; right: 12px; background: var(--accent); transform: scaleX(0); transition: transform .21s }
 nav button[aria-current]:after { transform: scaleX(1) }
-nav small, .count { padding: 2px 8px; font-size: 12px; font-weight: 550; background: var(--surface); border-radius: 8px; color: var(--muted) }
+nav small { padding: 2px 8px; font-size: 12px; font-weight: 550; background: var(--surface); border-radius: 8px; color: var(--muted) }
 .tools { justify-self: end; gap: 4px }
 .square { width: 35px; height: 35px; border-radius: 9px; justify-content: center; color: var(--muted); flex-shrink: 0 }
 .square:hover { color: var(--text); background: var(--surface) }
@@ -182,7 +182,7 @@ option { background: var(--panel); color: var(--text) }
 .empty .control { margin: auto }
 .pagination { margin-top: 34px; justify-content: center; color: var(--muted); gap: 20px; font-size: 13px }
 footer { border-top: 1px solid var(--line); padding-block: 25px 38px; color: var(--muted); font-size: 13px; gap: 20px; flex-wrap: wrap }
-footer button:first-child { margin-right: auto; gap: 9px }
+footer button:first-child { margin-right: auto }
 footer button:hover, footer a:hover { color: var(--accent) }
 
 /* Native modal dialogs provide a focus trap and restore focus on close. */

@@ -15,7 +15,7 @@ def check(browser, url, width):
     page.goto(url, wait_until="domcontentloaded")
     expect(page.locator("article.repo")).to_have_count(12)
     expect(page.locator(".catalog-head .count")).to_have_count(0)
-    expect(page.get_by_role("contentinfo").get_by_role("button", name="Index activity", exact=True)).to_be_visible()
+    expect(page.get_by_role("contentinfo").get_by_role("button", name="Index activity", exact=True)).to_have_count(0)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.evaluate("""async () => {
         const visible = [...document.images].filter(el => el.getBoundingClientRect().top < innerHeight)
@@ -42,7 +42,7 @@ def check(browser, url, width):
     box.fill("zzqjwmxvkf")
     box.press("Enter")
     expect(page.get_by_role("heading", name="No matching projects")).to_be_visible()
-    expect(page.locator(".catalog-head .count")).to_have_text("0")
+    expect(page.locator(".catalog-head .count")).to_have_count(0)
     expect(page.get_by_role("link", name="Report a missing project")).to_have_attribute(
         "href", "https://github.com/KarmSorathiya378/repordar/issues/new?template=search-feedback.yml")
     box.fill("godot")

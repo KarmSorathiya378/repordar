@@ -249,8 +249,6 @@ export default function App() {
           <div className="catalog-head">
             <div className="title-line">
               <h2>{searchTitle}</h2>
-              {!pending && !failed && (view.q || view.field || filterCount > 0 || isSaved) &&
-                <span className="count" aria-live="polite">{total.toLocaleString()}</span>}
             </div>
             <div className="actions">
               {isSaved ? <>
@@ -322,7 +320,6 @@ export default function App() {
         </section>
       </main>
       <footer className="wrap">
-        <button onClick={() => setDialog('stats')}><Activity size={16}/>Index activity</button>
         <button onClick={() => setDialog('help')}>How it works & API</button>
         <a href={reportSearch} target="_blank" rel="noreferrer">Search feedback ↗</a>
         <a href={source} target="_blank" rel="noreferrer">Source code ↗</a>
